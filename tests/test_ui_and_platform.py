@@ -1,0 +1,802 @@
+"""Smoke and behavioral tests for platform hooks, anti-lasso dwell guard, and UI."""
+
+import math
+import os
+from pathlib import Path
+import random
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw
+from PyQt5.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QPointF, QRectF, QTimer, Qt, QUrl
+from PyQt5.QtGui import (
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDragMoveEvent,
+    QDropEvent,
+    QFontMetricsF,
+    QKeyEvent,
+    QMouseEvent,
+)
+from PyQt5.QtWidgets import QApplication
+
+from smol.app_controller import AppController
+from smol.config.store import ConfigStore
+from smol.core.models import CompressionMode
+from smol.platform.base import PlatformCapabilities
+from smol.platform.key_listener import KeyHoldListener
+from smol.platform.linux_hooks import LinuxHooks
+from smol.ui.donut_overlay import DonutOverlay, DonutState
+from smol.ui.onboarding_view import OnboardingView
+from smol.ui.preferences_view import PreferencesView
+
+
+def _get_qapp() -> QApplication:
+    app = QApplication.instance()
+    if app is None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication([])
+    return app  # type: ignore[return-value]
+
+
+class _FakeKey:
+    def __init__(self, name: str = "", char: str = "", vk: int = 0) -> None:
+        if name:
+            self.name = name
+        if char:
+            self.char = char
+        if vk:
+            self.vk = vk
+
+
+class _FakeButton:
+    def __init__(self, name: str = "left") -> None:
+        self.name = name
+
+
+class TestUIAndPlatform(unittest.TestCase):
+    def setUp(self) -> None:
+        self.app = _get_qapp()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_linux_wayland_detection_and_capabilities(self) -> None:
+        hooks = LinuxHooks()
+        with patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland"}, clear=False):
+            self.assertTrue(hooks.is_wayland())
+            caps = hooks.get_capabilities()
+            self.assertFalse(caps.global_hooks_supported)
+            self.assertIn("wayland", caps.status_summary.lower())
+
+    def test_key_only_press_never_summons_donut(self) -> None:
+        events = []
+        listener = KeyHoldListener(
+            target_key="ctrl",
+            dwell_ms=80,
+            on_hold_start=lambda: events.append("start"),
+            on_hold_end=lambda: events.append("end"),
+            on_cancel=lambda: events.append("cancel"),
+        )
+        listener._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.14)
+        self.assertTrue(listener.is_key_held)
+        self.assertFalse(listener.is_holding)
+        self.assertEqual(events, [])
+
+        listener._handle_release(_FakeKey("ctrl_l"))
+        self.assertFalse(listener.is_key_held)
+        self.assertEqual(events, [])
+
+    def test_anti_lasso_dwell_threshold_blocks_short_drag_and_allows_sustained_drag(self) -> None:
+        events = []
+        listener = KeyHoldListener(
+            target_key="ctrl",
+            dwell_ms=300,
+            on_hold_start=lambda: events.append("start"),
+            on_hold_end=lambda: events.append("end"),
+            on_cancel=lambda: events.append("cancel"),
+        )
+
+        # Short Ctrl + drag (< 300ms): release mouse at ~80ms -> must NOT trigger
+        listener._handle_press(_FakeKey("ctrl_l"))
+        listener.set_mouse_pressed(True)
+        time.sleep(0.08)
+        listener.set_mouse_pressed(False)
+        listener._handle_release(_FakeKey("ctrl_l"))
+        time.sleep(0.28)
+        self.assertFalse(listener.is_holding)
+        self.assertEqual(events, [])
+
+        # Sustained Ctrl + drag (>= 300ms): triggers cleanly
+        listener.set_mouse_pressed(True)
+        listener._handle_press(_FakeKey("ctrl_r"))
+        time.sleep(0.38)
+        self.assertTrue(listener.is_holding)
+        self.assertEqual(events, ["start"])
+
+        # Releasing mouse outside drop target ends hold cleanly
+        listener.set_mouse_pressed(False)
+        self.assertFalse(listener.is_holding)
+        self.assertEqual(events, ["start", "end"])
+        listener._handle_release(_FakeKey("ctrl_r"))
+
+        # Esc cancels sustained hold cleanly
+        listener.set_mouse_pressed(True)
+        listener._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.38)
+        self.assertTrue(listener.is_holding)
+        listener._handle_press(_FakeKey("esc"))
+        self.assertFalse(listener.is_holding)
+        self.assertEqual(events, ["start", "end", "start", "cancel"])
+        listener.stop()
+
+    def test_custom_trigger_key_updates_listener_without_stale_state(self) -> None:
+        events = []
+        listener = KeyHoldListener(
+            target_key="ctrl",
+            dwell_ms=40,
+            on_hold_start=lambda: events.append("start"),
+            on_hold_end=lambda: events.append("end"),
+        )
+
+        listener.set_mouse_pressed(True)
+        listener._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.08)
+        self.assertTrue(listener.is_holding)
+
+        # Switch trigger key to alt while ctrl was held -> resets cleanly & fires end
+        listener.set_target_key("alt")
+        self.assertFalse(listener.is_holding)
+        self.assertFalse(listener.is_key_held)
+        self.assertEqual(events, ["start", "end"])
+
+        # Old ctrl key no longer triggers
+        listener._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.08)
+        self.assertFalse(listener.is_holding)
+
+        # New alt key triggers cleanly
+        listener._handle_press(_FakeKey("alt_r"))
+        time.sleep(0.08)
+        self.assertTrue(listener.is_holding)
+        self.assertEqual(events, ["start", "end", "start"])
+
+        # Custom function key f8
+        listener.set_target_key("f8")
+        self.assertFalse(listener.is_holding)
+        listener._handle_press(_FakeKey("f8"))
+        time.sleep(0.08)
+        self.assertTrue(listener.is_holding)
+        listener.stop()
+
+    def test_donut_overlay_state_transitions_and_radial_segments(self) -> None:
+        donut = DonutOverlay()
+        self.assertEqual(donut.state, DonutState.IDLE)
+        self.assertFalse(donut._anim_timer.isActive())
+
+        donut.summon()
+        self.assertEqual(donut.state, DonutState.SUMMONED)
+        self.assertTrue(donut.isVisible())
+        self.assertTrue(donut._anim_timer.isActive())
+
+        # Hit-test radial segments around center (152, 152) at radius ~100px
+        cx = donut.width() / 2.0
+        cy = donut.height() / 2.0
+        n = len(donut.segments)
+        self.assertGreaterEqual(n, 6)
+
+        # Center point hits no radial segment (center cancel zone)
+        self.assertIsNone(donut.select_segment_at(cx, cy))
+        self.assertTrue(donut.is_center_cancel_at(cx, cy))
+        self.assertTrue(donut.center_cancel_hovered)
+
+        # Midpoint of each radial petal selects the corresponding segment
+        step = 360.0 / float(n)
+        for idx, expected_seg in enumerate(donut.segments):
+            mid_deg = idx * step + step / 2.0
+            rad = math.radians(mid_deg - 90.0)
+            px = cx + 100.0 * math.cos(rad)
+            py = cy + 100.0 * math.sin(rad)
+            picked = donut.select_segment_at(px, py)
+            self.assertIsNotNone(picked)
+            self.assertEqual(picked.key, expected_seg.key)  # type: ignore[union-attr]
+
+        donut.set_compressing(45, "1 item")
+        self.assertEqual(donut.state, DonutState.COMPRESSING)
+
+        donut.show_outcome(DonutState.SUCCESS, "-42%", "100 KB saved", auto_hide_ms=0)
+        self.assertEqual(donut.state, DonutState.SUCCESS)
+
+        donut.hide_overlay()
+        self.assertEqual(donut.state, DonutState.IDLE)
+        self.assertFalse(donut.isVisible())
+        self.assertFalse(donut._anim_timer.isActive())
+
+    def test_donut_radial_drop_emits_override_and_leaves_defaults_intact(self) -> None:
+        sample = self.root / "radial_photo.jpg"
+        rng = random.Random(3)
+        im = Image.new("RGB", (900, 600))
+        draw = ImageDraw.Draw(im)
+        for _ in range(250):
+            x0, y0 = rng.randint(0, 800), rng.randint(0, 500)
+            draw.rectangle((x0, y0, x0 + 80, y0 + 80), fill=(rng.randint(0, 255), 80, 170))
+        im.save(str(sample), "JPEG", quality=96)
+
+        store = ConfigStore(self.root / "config.json")
+        cfg = store.load()
+        self.assertEqual(cfg["image"]["target_bytes"], 200 * 1000)
+
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+        controller.donut.summon(manual_pinned=True)
+
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+
+        # Coordinates inside the first radial segment ("50 KB" at top-right sector)
+        cx = controller.donut.width() / 2.0
+        cy = controller.donut.height() / 2.0
+        step = 360.0 / float(len(controller.donut.segments))
+        rad = math.radians((step / 2.0) - 90.0)
+        drop_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
+
+        enter_ev = QDragEnterEvent(drop_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        controller.donut.dragEnterEvent(enter_ev)
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
+
+        move_ev = QDragMoveEvent(drop_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        controller.donut.dragMoveEvent(move_ev)
+        self.assertIsNotNone(controller.donut.hovered_segment)
+        self.assertEqual(controller.donut.hovered_segment.label, "50 KB")  # type: ignore[union-attr]
+
+        loop = QEventLoop()
+        received = []
+
+        def on_done(jobs):
+            received.extend(jobs)
+            loop.quit()
+
+        controller.batch_completed.connect(on_done)
+        drop_ev = QDropEvent(drop_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        controller.donut.dropEvent(drop_ev)
+        QTimer.singleShot(5000, loop.quit)
+        loop.exec_()
+
+        self.assertEqual(len(received), 1)
+        self.assertIsNotNone(received[0].output_path)
+        self.assertEqual(received[0].output_path.name, "radial_photo_50KB.jpg")
+        self.assertTrue(received[0].output_path.exists())
+        self.assertTrue(sample.exists())
+        # Default 200 KB preference was NOT altered by the one-off 50 KB radial drop
+        self.assertEqual(controller.config["image"]["target_bytes"], 200 * 1000)
+        controller.stop()
+
+    def test_onboarding_and_preferences_views_with_custom_trigger_key(self) -> None:
+        store = ConfigStore(self.root / "config.json")
+        cfg = store.load()
+
+        onboarding = OnboardingView(cfg)
+        updated = onboarding.updated_config()
+        self.assertTrue(updated["first_run_completed"])
+        self.assertEqual(updated["trigger_key"], "ctrl")
+
+        prefs = PreferencesView(cfg)
+        custom_idx = prefs.key_combo.findData("custom")
+        prefs.key_combo.setCurrentIndex(custom_idx)
+        prefs.custom_key_edit.setText("F9")
+        prefs.dwell_spin.setValue(450)
+        prefs_cfg = prefs.updated_config()
+        self.assertEqual(prefs_cfg["trigger_key"], "f9")
+        self.assertEqual(prefs_cfg["dwell_ms"], 450)
+        self.assertIn("image", prefs_cfg)
+        self.assertIn("pdf", prefs_cfg)
+
+    def test_app_controller_startup_key_only_does_not_show_donut(self) -> None:
+        store = ConfigStore(self.root / "config.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        # Simulate key-only hold -> donut stays IDLE/hidden
+        controller.key_listener._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.05)
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+        self.assertFalse(controller.donut.isVisible())
+        controller.key_listener._handle_release(_FakeKey("ctrl_l"))
+
+        # Manual toggle still works
+        controller.toggle_donut_manual()
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        controller.stop()
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+
+    def test_smallest_custom_radial_branch_and_saved_custom_reuse(self) -> None:
+        donut = DonutOverlay()
+        self.assertEqual(donut.segments[-1].key, "smallest_custom")
+        self.assertTrue(donut.segments[-1].has_branch)
+
+        donut.summon(manual_pinned=True)
+        cx = donut.width() / 2.0
+        cy = donut.height() / 2.0
+        n = len(donut.segments)
+        step = 360.0 / float(n)
+
+        # Hover over Smallest / Custom parent petal -> branch opens
+        parent_mid_deg = (n - 1) * step + step / 2.0
+        parent_rad = math.radians(parent_mid_deg - 90.0)
+        seg = donut.select_segment_at(cx + 95.0 * math.cos(parent_rad), cy + 95.0 * math.sin(parent_rad))
+        self.assertIsNotNone(seg)
+        self.assertEqual(seg.key, "smallest_custom")  # type: ignore[union-attr]
+        self.assertTrue(donut.branch_open)
+
+        # Move radially outward into the two fanned-out branch choices
+        smallest_rad = math.radians((parent_mid_deg - 22.0) - 90.0)
+        b_small = donut.select_segment_at(
+            cx + 155.0 * math.cos(smallest_rad),
+            cy + 155.0 * math.sin(smallest_rad),
+        )
+        self.assertIsNotNone(b_small)
+        self.assertEqual(b_small.key, "smallest")  # type: ignore[union-attr]
+        self.assertEqual(b_small.mode, CompressionMode.SMALLEST)  # type: ignore[union-attr]
+
+        custom_rad = math.radians((parent_mid_deg + 22.0) - 90.0)
+        b_custom = donut.select_segment_at(
+            cx + 155.0 * math.cos(custom_rad),
+            cy + 155.0 * math.sin(custom_rad),
+        )
+        self.assertIsNotNone(b_custom)
+        self.assertEqual(b_custom.key, "custom")  # type: ignore[union-attr]
+        self.assertEqual(b_custom.mode, CompressionMode.TARGET_SIZE)  # type: ignore[union-attr]
+
+        # Moving away onto 50 KB collapses branch
+        first_rad = math.radians((step / 2.0) - 90.0)
+        donut.select_segment_at(cx + 95.0 * math.cos(first_rad), cy + 95.0 * math.sin(first_rad))
+        self.assertFalse(donut.branch_open)
+
+        # Esc dismisses cleanly
+        cancels = []
+        donut.cancel_requested.connect(lambda: cancels.append(True))
+        esc = QKeyEvent(QKeyEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+        donut.keyPressEvent(esc)
+        self.assertEqual(donut.state, DonutState.IDLE)
+        self.assertFalse(donut.isVisible())
+        self.assertEqual(cancels, [True])
+
+        # End-to-end saved Custom value persistence and reuse across controller restarts
+        sample = self.root / "custom_drop.jpg"
+        rng = random.Random(17)
+        im = Image.new("RGB", (1200, 900))
+        draw = ImageDraw.Draw(im)
+        for _ in range(300):
+            x0, y0 = rng.randint(0, 1100), rng.randint(0, 800)
+            draw.rectangle((x0, y0, x0 + 90, y0 + 90), fill=(rng.randint(0, 255), 110, 190))
+        im.save(str(sample), "JPEG", quality=96)
+
+        cfg_path = self.root / "custom_cfg.json"
+        store1 = ConfigStore(cfg_path)
+        ctrl1 = AppController(self.app, config_store=store1)
+        ctrl1.start(show_window=False)
+
+        loop1 = QEventLoop()
+        jobs1 = []
+        ctrl1.batch_completed.connect(lambda j: (jobs1.extend(j), loop1.quit()))
+        ctrl1.donut.apply_custom_target_input(75.0, "KB", paths=[sample])
+        QTimer.singleShot(5000, loop1.quit)
+        loop1.exec_()
+
+        self.assertEqual(len(jobs1), 1)
+        self.assertEqual(jobs1[0].output_path.name, "custom_drop_75KB.jpg")
+        self.assertLessEqual(jobs1[0].compressed_size, 75 * 1000)
+        ctrl1.stop()
+
+        # Reload fresh controller from disk -> Custom branch is already configured with 75 KB
+        store2 = ConfigStore(cfg_path)
+        ctrl2 = AppController(self.app, config_store=store2)
+        ctrl2.start(show_window=False)
+        self.assertTrue(ctrl2.donut.custom_configured)
+        self.assertEqual(ctrl2.donut.custom_target_bytes, 75 * 1000)
+
+        ctrl2.donut.summon(manual_pinned=True)
+        cx2 = ctrl2.donut.width() / 2.0
+        cy2 = ctrl2.donut.height() / 2.0
+        # Open branch on parent, then drop directly onto Custom sub-petal without re-entering
+        parent_pt = QPoint(int(round(cx2 + 95.0 * math.cos(parent_rad))), int(round(cy2 + 95.0 * math.sin(parent_rad))))
+        custom_pt = QPoint(int(round(cx2 + 155.0 * math.cos(custom_rad))), int(round(cy2 + 155.0 * math.sin(custom_rad))))
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+        ctrl2.donut.dragEnterEvent(QDragEnterEvent(parent_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        ctrl2.donut.dragMoveEvent(QDragMoveEvent(custom_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual(ctrl2.donut.hovered_segment.key, "custom")  # type: ignore[union-attr]
+
+        loop2 = QEventLoop()
+        jobs2 = []
+        ctrl2.batch_completed.connect(lambda j: (jobs2.extend(j), loop2.quit()))
+        ctrl2.donut.dropEvent(QDropEvent(custom_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        QTimer.singleShot(5000, loop2.quit)
+        loop2.exec_()
+
+        self.assertEqual(len(jobs2), 1)
+        self.assertEqual(jobs2[0].output_path.name, "custom_drop_75KB_1.jpg")
+        self.assertLessEqual(jobs2[0].compressed_size, 75 * 1000)
+        ctrl2.stop()
+
+    def test_donut_already_smol_text_fits_inside_inner_ring(self) -> None:
+        donut = DonutOverlay()
+        donut.show_outcome(DonutState.SUCCESS, "Already smol", "Skipped", auto_hide_ms=0)
+        inner_r = max(14.0, donut._CORE_RADIUS - donut._CORE_THICKNESS * 0.45)
+        cx = donut.width() / 2.0
+        cy = donut.height() / 2.0
+
+        already_smol_layout = donut.compute_inner_text_layout(
+            "Already smol", "Skipped", inner_radius=inner_r, cx=cx, cy=cy
+        )
+        self.assertGreater(already_smol_layout.title_font.pointSizeF(), 6.0)
+        self.assertLessEqual(already_smol_layout.title_font.pointSizeF(), 8.5)
+
+        for label in ("Already smol", "Already SMOL", "Smallest / Custom"):
+            layout = donut.compute_inner_text_layout(label, "Skipped", inner_radius=inner_r, cx=cx, cy=cy)
+            fm = QFontMetricsF(layout.title_font)
+            bounds = fm.boundingRect(
+                QRectF(0.0, 0.0, layout.title_rect.width(), layout.title_rect.height() * 2.0),
+                layout.title_flags,
+                label,
+            )
+            self.assertLessEqual(bounds.width(), layout.safe_rect.width() + 0.5)
+            self.assertLessEqual(bounds.height(), layout.title_rect.height() + 0.5)
+
+            # All 4 corners of title_rect and sub_rect must stay strictly inside inner_r
+            rects = [layout.title_rect] + ([layout.sub_rect] if layout.sub_rect is not None else [])
+            for r in rects:
+                for pt in (r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight()):
+                    self.assertLess(math.hypot(pt.x() - cx, pt.y() - cy), inner_r)
+
+        # Ensure offscreen repaint succeeds cleanly
+        donut.repaint()
+        donut.hide_overlay()
+
+    def test_donut_center_drop_cancels_and_dismisses_without_compressing(self) -> None:
+        sample = self.root / "cancel_center.jpg"
+        rng = random.Random(21)
+        im = Image.new("RGB", (900, 600))
+        draw = ImageDraw.Draw(im)
+        for _ in range(250):
+            x0, y0 = rng.randint(0, 800), rng.randint(0, 500)
+            draw.rectangle((x0, y0, x0 + 80, y0 + 80), fill=(rng.randint(0, 255), 100, 150))
+        im.save(str(sample), "JPEG", quality=96)
+        orig_bytes = sample.read_bytes()
+
+        store = ConfigStore(self.root / "center_cancel_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        dropped_events = []
+        override_events = []
+        cancel_events = []
+        batch_events = []
+        controller.donut.files_dropped.connect(lambda p: dropped_events.append(p))
+        controller.donut.files_dropped_with_override.connect(lambda p, o: override_events.append((p, o)))
+        controller.donut.cancel_requested.connect(lambda: cancel_events.append(True))
+        controller.batch_completed.connect(lambda j: batch_events.extend(j))
+
+        # Simulate trigger key + sustained mouse drag summoning the donut via real bridge signal
+        controller.key_listener.set_dwell_ms(25)
+        controller.key_listener.set_mouse_pressed(True)
+        controller.key_listener._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.08)
+        self.app.processEvents()
+        self.assertTrue(controller.key_listener.is_holding)
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        self.assertTrue(controller.donut.isVisible())
+
+        cx = controller.donut.width() / 2.0
+        cy = controller.donut.height() / 2.0
+        center_pt = QPoint(int(round(cx)), int(round(cy)))
+        step = 360.0 / float(len(controller.donut.segments))
+        rad = math.radians((step / 2.0) - 90.0)
+        petal_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
+
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+
+        # Drag onto 50 KB petal first, then move back into the center cancel hole
+        controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.assertIsNotNone(controller.donut.hovered_segment)
+        self.assertFalse(controller.donut.center_cancel_hovered)
+
+        controller.donut.dragMoveEvent(QDragMoveEvent(center_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
+        self.assertIsNone(controller.donut.hovered_segment)
+        self.assertTrue(controller.donut.center_cancel_hovered)
+        self.assertEqual(controller.donut._status_title, "Cancel")
+        self.assertEqual(controller.donut._status_subtitle, "Dismiss")
+        controller.donut.repaint()
+
+        # Drop onto center -> cancels, dismisses immediately, leaves files untouched
+        drop_ev = QDropEvent(center_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        controller.donut.dropEvent(drop_ev)
+        self.app.processEvents()
+
+        self.assertTrue(drop_ev.isAccepted())
+        self.assertEqual(dropped_events, [])
+        self.assertEqual(override_events, [])
+        self.assertEqual(cancel_events, [True])
+        self.assertEqual(batch_events, [])
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+        self.assertFalse(controller.donut.isVisible())
+        self.assertFalse(controller.donut._anim_timer.isActive())
+        self.assertFalse(controller.donut.center_cancel_hovered)
+        self.assertFalse(controller.key_listener.is_holding)
+        self.assertEqual(sample.read_bytes(), orig_bytes)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.suffix == ".jpg"), ["cancel_center.jpg"])
+
+        # Release mouse/Ctrl cleanly, then verify outside-ring drop also cancels cleanly
+        controller.key_listener.set_mouse_pressed(False)
+        controller.key_listener._handle_release(_FakeKey("ctrl_l"))
+
+        controller.donut.summon(manual_pinned=False)
+        outside_pt = QPoint(6, 6)
+        controller.donut.dragEnterEvent(QDragEnterEvent(outside_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        controller.donut.dropEvent(QDropEvent(outside_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.app.processEvents()
+        self.assertEqual(dropped_events, [])
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+        self.assertFalse(controller.donut.isVisible())
+
+        # Subsequent drag & drop onto a valid target segment still works cleanly
+        controller.donut.summon(manual_pinned=True)
+        controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        loop = QEventLoop()
+        received = []
+        controller.batch_completed.connect(lambda j: (received.extend(j), loop.quit()))
+        controller.donut.dropEvent(QDropEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        QTimer.singleShot(5000, loop.quit)
+        loop.exec_()
+
+        self.assertEqual(len(received), 1)
+        self.assertLessEqual(received[0].compressed_size, 50 * 1000)
+        self.assertTrue(received[0].target_met)
+        controller.stop()
+
+    def test_modifier_normalization_and_active_drag_threshold_summoning(self) -> None:
+        events = []
+        listener = KeyHoldListener(
+            target_key="ctrl",
+            dwell_ms=60,
+            drag_threshold_px=6.0,
+            on_hold_start=lambda: events.append("start"),
+            on_hold_end=lambda: events.append("end"),
+            on_cancel=lambda: events.append("cancel"),
+        )
+
+        # Verify VK fallbacks & modifier variants normalize properly
+        self.assertEqual(listener._extract_key_token(_FakeKey(vk=0xFFE3)), "ctrl_l")
+        self.assertEqual(listener._extract_key_token(_FakeKey(vk=0xA3)), "ctrl_r")
+        self.assertEqual(listener._extract_key_token(_FakeKey(vk=0xFE03)), "alt_gr")
+        self.assertEqual(listener._extract_key_token(_FakeKey(char="\x1a", vk=0x5A)), "z")
+
+        # Stationary Ctrl+Click (no movement >= 6px) must NOT summon donut
+        listener._handle_press(_FakeKey("ctrl_l"))
+        listener._handle_mouse_click(100, 100, _FakeButton("left"), True)
+        listener._handle_mouse_move(102, 102)  # < 6px jitter
+        time.sleep(0.11)
+        self.assertTrue(listener.is_key_held)
+        self.assertTrue(listener.is_mouse_held)
+        self.assertFalse(listener.is_drag_active)
+        self.assertFalse(listener.is_holding)
+        self.assertEqual(events, [])
+
+        # Moving >= 6px activates drag detection, arms dwell, and summons cleanly
+        listener._handle_mouse_move(112, 104)
+        self.assertTrue(listener.is_drag_active)
+        time.sleep(0.10)
+        self.assertTrue(listener.is_holding)
+        self.assertEqual(events, ["start"])
+
+        # Releasing mouse ends hold cleanly
+        listener._handle_mouse_click(112, 104, _FakeButton("left"), False)
+        listener._handle_release(_FakeKey("ctrl_l"))
+        self.assertFalse(listener.is_holding)
+        self.assertEqual(events, ["start", "end"])
+
+        # Drag-first workflow: start mouse drag, move >= 6px, then press Ctrl_R
+        listener._handle_mouse_click(200, 200, _FakeButton("left"), True)
+        listener._handle_mouse_move(220, 210)
+        self.assertTrue(listener.is_drag_active)
+        listener._handle_press(_FakeKey(vk=0xFFE4))  # Ctrl_R via X11 keysym
+        time.sleep(0.10)
+        self.assertTrue(listener.is_holding)
+        self.assertEqual(events, ["start", "end", "start"])
+        listener.stop()
+
+        # Provider fallback when mouse drag started before Ctrl press & mouse hook missed click
+        provider_events = []
+        listener_p = KeyHoldListener(
+            target_key="ctrl",
+            dwell_ms=40,
+            mouse_pressed_provider=lambda: True,
+            on_hold_start=lambda: provider_events.append("start"),
+            on_hold_end=lambda: provider_events.append("end"),
+        )
+        listener_p._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.09)
+        self.assertTrue(listener_p.is_holding)
+        self.assertEqual(provider_events, ["start"])
+        listener_p.stop()
+
+    def test_size_ring_expansion_requires_active_drag_not_plain_hover(self) -> None:
+        donut = DonutOverlay()
+        donut.summon(manual_pinned=True)
+
+        cx = donut.width() / 2.0
+        cy = donut.height() / 2.0
+        step = 360.0 / float(len(donut.segments))
+        rad = math.radians((step / 2.0) - 90.0)
+        petal_pt = QPointF(cx + 100.0 * math.cos(rad), cy + 100.0 * math.sin(rad))
+
+        # Plain cursor hover (NO active drag) must NOT expand radial size ring
+        hover_ev = QMouseEvent(
+            QEvent.MouseMove,
+            petal_pt,
+            Qt.NoButton,
+            Qt.NoButton,
+            Qt.NoModifier,
+        )
+        donut.mouseMoveEvent(hover_ev)
+        self.app.processEvents()
+        self.assertFalse(donut.is_drag_active)
+        self.assertEqual(donut.radialProgress, 0.0)
+        self.assertNotEqual(donut._radial_anim.endValue(), 1.0)
+        self.assertIsNone(donut.hovered_segment)
+        self.assertEqual(donut.state, DonutState.SUMMONED)
+
+        # Active drag session approaching/hovering DOES expand radial ring & select segment
+        donut.set_drag_active(True)
+        donut.mouseMoveEvent(hover_ev)
+        self.app.processEvents()
+        self.assertTrue(donut.is_drag_active)
+        self.assertEqual(donut._radial_anim.endValue(), 1.0)
+        self.assertIsNotNone(donut.hovered_segment)
+        self.assertEqual(donut.hovered_segment.key, "50KB")  # type: ignore[union-attr]
+
+        # Ending active drag collapses cleanly
+        donut.set_drag_active(False)
+        self.assertFalse(donut.is_drag_active)
+        self.assertEqual(donut._radial_anim.endValue(), 0.0)
+        self.assertIsNone(donut.hovered_segment)
+
+        # Real file dragEnter / dragLeave expands on drag and collapses when drag leaves
+        sample = self.root / "hover_gate.jpg"
+        Image.new("RGB", (64, 64), (10, 20, 30)).save(str(sample), "JPEG")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+
+        donut.dragEnterEvent(
+            QDragEnterEvent(petal_pt.toPoint(), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertTrue(donut.is_drag_active)
+        self.assertEqual(donut.state, DonutState.HOVER_READY)
+        self.assertEqual(donut._radial_anim.endValue(), 1.0)
+
+        donut.dragLeaveEvent(QDragLeaveEvent())
+        self.assertFalse(donut.is_drag_active)
+        self.assertEqual(donut.state, DonutState.SUMMONED)
+        self.assertEqual(donut._radial_anim.endValue(), 0.0)
+        donut.hide_overlay()
+
+    def test_manual_summon_donut_toggling_clarity_and_state_sync(self) -> None:
+        store = ConfigStore(self.root / "summon_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        # Tooltip and hint explain manual fallback / testing purpose clearly
+        tip = controller.main_window.donut_btn.toolTip().lower()
+        hint = controller.main_window.donut_hint_lbl.text().lower()
+        self.assertIn("test", tip)
+        self.assertIn("fallback", tip)
+        self.assertIn("summon donut", hint)
+        self.assertEqual(controller.main_window.donut_btn.text(), "Summon Donut")
+        self.assertFalse(controller.main_window.donut_btn.isChecked())
+
+        # Toggle ON -> pinned open, button & state synchronized
+        controller.toggle_donut_manual()
+        self.assertTrue(controller.donut.isVisible())
+        self.assertTrue(controller.donut.is_manual_pinned)
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        self.assertEqual(controller.main_window.donut_btn.text(), "Hide Donut")
+        self.assertTrue(controller.main_window.donut_btn.isChecked())
+
+        # Releasing Ctrl hold while manually pinned must NOT hide the pinned donut
+        controller._on_hold_ended()
+        self.assertTrue(controller.donut.isVisible())
+
+        # Toggle OFF -> hides cleanly with no orphaned state
+        controller.toggle_donut_manual()
+        self.assertFalse(controller.donut.isVisible())
+        self.assertFalse(controller.donut.is_manual_pinned)
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+        self.assertEqual(controller.main_window.donut_btn.text(), "Summon Donut")
+        self.assertFalse(controller.main_window.donut_btn.isChecked())
+
+        # Toggling while COMPRESSING must NOT clobber active compression progress
+        controller.donut.set_compressing(42, "1 file")
+        controller.toggle_donut_manual()
+        self.assertEqual(controller.donut.state, DonutState.COMPRESSING)
+        self.assertTrue(controller.donut.isVisible())
+
+        # Platform status banner reports restricted/limited hooks accurately
+        caps = PlatformCapabilities(
+            platform_name="Linux (X11)",
+            is_wayland=False,
+            global_hooks_supported=True,
+            status_summary="X11 global shortcut & floating donut ready",
+        )
+        controller.main_window.update_platform_status(
+            caps,
+            listener_available=False,
+            listener_error="pynput unavailable",
+        )
+        self.assertIn("limited", controller.main_window.status_title.text().lower())
+        self.assertIn("pynput unavailable", controller.main_window.status_detail.text())
+
+        # Close-to-tray hides cleanly when tray mode is enabled
+        minimized = []
+        controller.main_window.minimized_to_tray.connect(lambda: minimized.append(True))
+        controller.main_window.set_hide_on_close(True)
+        controller.main_window.show()
+        controller.main_window.close()
+        self.assertFalse(controller.main_window.isVisible())
+        self.assertEqual(minimized, [True])
+        controller.stop()
+
+    def test_listener_os_state_sync_recovers_missed_drag_and_release(self) -> None:
+        events = []
+        os_mouse = [False]
+        os_key = [True]
+        cursor = [(100, 100)]
+
+        listener = KeyHoldListener(
+            target_key="ctrl",
+            dwell_ms=40,
+            mouse_pressed_provider=lambda: os_mouse[0],
+            cursor_provider=lambda: cursor[0],
+            key_pressed_provider=lambda _tok: os_key[0],
+            drag_threshold_px=6.0,
+            on_hold_start=lambda: events.append("start"),
+            on_hold_end=lambda: events.append("end"),
+        )
+        listener._running = True
+        listener._handle_press(_FakeKey("ctrl_l"), from_os=True)
+
+        # Mouse hook missed ButtonPress while Ctrl was held: sync detects press & drag
+        os_mouse[0] = True
+        listener._sync_os_state()
+        self.assertTrue(listener.is_mouse_held)
+        self.assertFalse(listener.is_drag_active)  # Not moved >= 6px yet
+
+        cursor[0] = (120, 108)
+        listener._sync_os_state()
+        self.assertTrue(listener.is_drag_active)
+        time.sleep(0.08)
+        self.assertTrue(listener.is_holding)
+        self.assertEqual(events, ["start"])
+
+        # Missed ButtonRelease: sync self-heals and fires end
+        os_mouse[0] = False
+        listener._sync_os_state()
+        self.assertFalse(listener.is_mouse_held)
+        self.assertFalse(listener.is_holding)
+        self.assertEqual(events, ["start", "end"])
+
+        # Missed KeyRelease: sync self-heals stuck key
+        os_key[0] = False
+        listener._sync_os_state()
+        self.assertFalse(listener.is_key_held)
+        listener.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

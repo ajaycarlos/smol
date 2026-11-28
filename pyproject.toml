@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smol"
+version = "0.1.0"
+description = "Hold. Drag. Drop. SMOL. - A lightweight, local-first desktop file-compression utility."
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+    "PyQt5>=5.15.0",
+    "Pillow>=9.0.0",
+    "pynput>=1.7.0",
+]
+
+[project.scripts]
+smol = "smol.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

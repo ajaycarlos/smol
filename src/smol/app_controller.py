@@ -1,0 +1,606 @@
+"""Central application coordinator for SMOL.
+
+Orchestrates communication between the OS key listener, floating donut overlay,
+background QThread compression workers, system tray icon, and desktop UI.
+"""
+
+from collections import deque
+import logging
+from pathlib import Path
+import threading
+from typing import Any, Deque, Dict, List, Optional, Tuple
+
+from PyQt5.QtCore import QObject, QThread, QTimer, pyqtSignal
+from PyQt5.QtGui import QIcon
+from PyQt5.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon
+
+from smol.config.defaults import DEFAULT_DWELL_MS, KB_BYTES
+from smol.config.store import ConfigStore, apply_custom_target_to_config
+from smol.core.models import CompressionJob, DropTargetOverride, JobStatus
+from smol.core.pipeline import CompressionPipeline
+from smol.platform import KeyHoldListener, PlatformHooksBase, create_platform_hooks
+from smol.ui.donut_overlay import DonutOverlay, DonutState
+from smol.ui.main_window import MainWindow
+from smol.ui.onboarding_view import OnboardingView
+from smol.ui.preferences_view import PreferencesView
+from smol.ui.theme import build_stylesheet
+from smol.utils.file_ops import GLOBAL_TEMP_MANAGER
+from smol.utils.formatting import format_bytes, format_reduction
+from smol.utils.resources import get_asset_path
+
+logger = logging.getLogger(__name__)
+
+
+class _HotkeyBridge(QObject):
+    """Thread-safe signal bridge from pynput hook thread into Qt main loop."""
+
+    hold_started = pyqtSignal()
+    hold_ended = pyqtSignal()
+    cancel_triggered = pyqtSignal()
+
+
+class _BatchWorker(QObject):
+    """Background worker executing a batch of CompressionJobs inside a QThread."""
+
+    job_progress = pyqtSignal(int, int)
+    job_finished = pyqtSignal(int, object)
+    batch_finished = pyqtSignal(list)
+
+    def __init__(
+        self,
+        jobs: List[CompressionJob],
+        pipeline: CompressionPipeline,
+        max_workers: int = 2,
+    ) -> None:
+        super().__init__()
+        self._jobs = jobs
+        self._pipeline = pipeline
+        self._max_workers = max_workers
+        self._cancel_event = threading.Event()
+
+    def request_cancel(self) -> None:
+        self._cancel_event.set()
+
+    def run(self) -> None:
+        self._pipeline.process_jobs(
+            self._jobs,
+            max_workers=self._max_workers,
+            on_job_progress=lambda idx, pct: self.job_progress.emit(idx, pct),
+            on_job_finished=lambda idx, job: self.job_finished.emit(idx, job),
+            is_cancelled=self._cancel_event.is_set,
+        )
+        self.batch_finished.emit(self._jobs)
+
+
+class AppController(QObject):
+    """Coordinates lifecycle, overlay triggers, and compression pipelines."""
+
+    batch_completed = pyqtSignal(list)
+
+    def __init__(
+        self,
+        app: QApplication,
+        config_store: Optional[ConfigStore] = None,
+        platform_hooks: Optional[PlatformHooksBase] = None,
+    ) -> None:
+        super().__init__()
+        self.app = app
+        self.config_store = config_store or ConfigStore()
+        self.platform_hooks = platform_hooks or create_platform_hooks()
+
+        self.config: Dict[str, Any] = self.config_store.load()
+        self.pipeline = CompressionPipeline(config=self.config)
+
+        self._hotkey_bridge = _HotkeyBridge()
+        self._hotkey_bridge.hold_started.connect(self._on_hold_started)
+        self._hotkey_bridge.hold_ended.connect(self._on_hold_ended)
+        self._hotkey_bridge.cancel_triggered.connect(self._on_cancel_triggered)
+
+        self.key_listener = KeyHoldListener(
+            target_key=str(self.config.get("trigger_key", "ctrl")),
+            dwell_ms=int(self.config.get("dwell_ms", DEFAULT_DWELL_MS)),
+            mouse_pressed_provider=self.platform_hooks.is_left_mouse_pressed,
+            cursor_provider=self.platform_hooks.get_cursor_position,
+            key_pressed_provider=self.platform_hooks.is_key_pressed,
+            on_hold_start=self._hotkey_bridge.hold_started.emit,
+            on_hold_end=self._hotkey_bridge.hold_ended.emit,
+            on_cancel=self._hotkey_bridge.cancel_triggered.emit,
+        )
+
+        self.donut = DonutOverlay(
+            cursor_provider=self.platform_hooks.get_cursor_position,
+            mouse_pressed_provider=self.platform_hooks.is_left_mouse_pressed,
+        )
+        self._sync_donut_custom_target()
+        self.main_window = MainWindow()
+        self.tray_icon: Optional[QSystemTrayIcon] = None
+        self._tray_donut_action: Optional[QAction] = None
+        self._tray_hide_notified = False
+        self._stopping = False
+        self._active_onboarding: Optional[OnboardingView] = None
+        self._active_preferences: Optional[PreferencesView] = None
+
+        self._pending_batches: Deque[Tuple[List[Path], Optional[DropTargetOverride]]] = deque()
+        self._worker_thread: Optional[QThread] = None
+        self._worker: Optional[_BatchWorker] = None
+        self._active_jobs: List[CompressionJob] = []
+
+        self._hover_release_grace = QTimer(self)
+        self._hover_release_grace.setSingleShot(True)
+        self._hover_release_grace.timeout.connect(self._hide_if_not_active)
+
+        self._connect_signals()
+
+    def _connect_signals(self) -> None:
+        self.donut.files_dropped_with_override.connect(self.enqueue_files)
+        self.donut.custom_target_updated.connect(self._on_donut_custom_target_updated)
+        self.donut.cancel_requested.connect(self._on_cancel_triggered)
+        self.donut.visibility_changed.connect(self._on_donut_visibility_changed)
+
+        self.main_window.files_submitted.connect(self.enqueue_files)
+        self.main_window.preferences_requested.connect(self.open_preferences)
+        self.main_window.onboarding_requested.connect(self.open_onboarding)
+        self.main_window.summon_donut_requested.connect(self.toggle_donut_manual)
+        self.main_window.minimized_to_tray.connect(self._on_main_window_minimized_to_tray)
+        self.main_window.quit_requested.connect(self.quit_application)
+        self.main_window.queue_view.cancel_requested.connect(self.cancel_active_batch)
+
+        self.app.aboutToQuit.connect(self.stop)
+
+    def start(self, show_window: bool = True) -> None:
+        """Initialize styling, icons, tray, key listener, and initial window."""
+        self._stopping = False
+        self._apply_theme()
+        self._apply_app_icon()
+        self._setup_tray()
+
+        if self.tray_icon is not None and self.tray_icon.isVisible():
+            self.app.setQuitOnLastWindowClosed(False)
+            self.main_window.set_hide_on_close(True)
+        else:
+            self.main_window.set_hide_on_close(False)
+
+        self._initialize_key_listener()
+        self.main_window.update_config_summary(self.config)
+
+        if show_window:
+            self.main_window.show()
+            if not self.config.get("first_run_completed", False):
+                QTimer.singleShot(150, self.open_onboarding)
+
+    def _initialize_key_listener(self) -> bool:
+        """Stop any previous hook state, start global hooks if supported, and sync UI status."""
+        self.key_listener.stop()
+        reset_fn = getattr(self.platform_hooks, "reset_x11_state", None)
+        if callable(reset_fn):
+            reset_fn()
+
+        self.key_listener.set_target_key(str(self.config.get("trigger_key", "ctrl")))
+        self.key_listener.set_dwell_ms(int(self.config.get("dwell_ms", DEFAULT_DWELL_MS)))
+
+        caps = self.platform_hooks.get_capabilities()
+        listener_ok = self.key_listener.start() if caps.global_hooks_supported else False
+        if not caps.global_hooks_supported:
+            logger.info(
+                "Global hotkey hooks disabled on %s: %s",
+                caps.platform_name,
+                caps.status_summary,
+            )
+        elif not listener_ok:
+            logger.warning(
+                "Global hotkey hooks failed to start on %s: %s",
+                caps.platform_name,
+                self.key_listener.error_reason,
+            )
+
+        self.main_window.update_platform_status(
+            caps,
+            listener_available=listener_ok,
+            listener_error=self.key_listener.error_reason,
+        )
+        return listener_ok
+
+    def reinitialize_key_listener(self) -> bool:
+        """Cleanly restart global hooks from fallback or running mode without app restart."""
+        if self._stopping:
+            return False
+        self._hover_release_grace.stop()
+        return self._initialize_key_listener()
+
+    def stop(self) -> None:
+        """Tear down listeners, active workers, temp files, and tray icon."""
+        if self._stopping:
+            return
+        self._stopping = True
+        self._hover_release_grace.stop()
+        self._pending_batches.clear()
+        self.key_listener.stop()
+        self.donut.hide_overlay()
+
+        if self._worker is not None:
+            self._worker.request_cancel()
+        if self._worker_thread is not None and self._worker_thread.isRunning():
+            self._worker_thread.quit()
+            self._worker_thread.wait(2500)
+
+        if self.tray_icon is not None:
+            self.tray_icon.hide()
+
+        GLOBAL_TEMP_MANAGER.cleanup_all()
+
+    def quit_application(self) -> None:
+        """Explicitly quit SMOL from tray or shortcut, bypassing hide-to-tray."""
+        self.main_window.set_hide_on_close(False)
+        self.stop()
+        self.app.quit()
+
+    def _apply_theme(self) -> None:
+        theme = str(self.config.get("theme", "auto"))
+        self.app.setStyleSheet(build_stylesheet(theme))
+
+    def _apply_app_icon(self) -> None:
+        icon_path = get_asset_path("icons", "smol_tray.png")
+        if icon_path.exists():
+            icon = QIcon(str(icon_path))
+            self.app.setWindowIcon(icon)
+            self.main_window.setWindowIcon(icon)
+
+    def _setup_tray(self) -> None:
+        if self.tray_icon is not None:
+            self.tray_icon.show()
+            return
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        icon_path = get_asset_path("icons", "smol_tray.png")
+        icon = QIcon(str(icon_path)) if icon_path.exists() else self.app.windowIcon()
+        tray = QSystemTrayIcon(icon, self)
+        tray.setToolTip("SMOL — Hold. Drag. Drop.")
+
+        menu = QMenu()
+        open_act = QAction("Open SMOL", menu)
+        open_act.triggered.connect(self._show_main_window)
+        menu.addAction(open_act)
+
+        donut_act = QAction("Summon Donut", menu)
+        donut_act.triggered.connect(self.toggle_donut_manual)
+        menu.addAction(donut_act)
+        self._tray_donut_action = donut_act
+
+        prefs_act = QAction("Preferences…", menu)
+        prefs_act.triggered.connect(self.open_preferences)
+        menu.addAction(prefs_act)
+
+        guide_act = QAction("Welcome Guide", menu)
+        guide_act.triggered.connect(self.open_onboarding)
+        menu.addAction(guide_act)
+
+        menu.addSeparator()
+        quit_act = QAction("Quit SMOL", menu)
+        quit_act.triggered.connect(self.quit_application)
+        menu.addAction(quit_act)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+        tray.show()
+        self.tray_icon = tray
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self._show_main_window()
+
+    def _on_main_window_minimized_to_tray(self) -> None:
+        if (
+            self.tray_icon is not None
+            and not self._tray_hide_notified
+            and self.config.get("show_notifications", True)
+        ):
+            self._tray_hide_notified = True
+            key_label = self.config.get("trigger_key", "ctrl").upper()
+            self.tray_icon.showMessage(
+                "SMOL is running in the tray",
+                f"Hold {key_label} + drag a file anywhere, or click the tray icon to reopen.",
+                QSystemTrayIcon.Information,
+                3000,
+            )
+
+    def _on_donut_visibility_changed(self, visible: bool) -> None:
+        self.main_window.set_donut_visible(visible)
+        if self._tray_donut_action is not None:
+            self._tray_donut_action.setText("Hide Donut" if visible else "Summon Donut")
+
+    def _show_main_window(self) -> None:
+        self.main_window.show()
+        self.main_window.raise_()
+        self.main_window.activateWindow()
+
+    def toggle_donut_manual(self) -> None:
+        """Toggle floating donut manually (test overlay or fallback on restricted hosts)."""
+        self._hover_release_grace.stop()
+        if self.donut.state == DonutState.COMPRESSING:
+            self.donut.raise_()
+            return
+        if self.donut.isVisible() and self.donut.state in (
+            DonutState.SUMMONED,
+            DonutState.HOVER_READY,
+        ):
+            self.donut.hide_overlay()
+        else:
+            self.donut.summon(manual_pinned=True)
+
+    def open_onboarding(self) -> None:
+        """Display the concise 4-step welcome guide."""
+        if self._active_onboarding is not None:
+            self._active_onboarding.raise_()
+            self._active_onboarding.activateWindow()
+            return
+        dialog = OnboardingView(self.config, parent=self.main_window)
+        self._active_onboarding = dialog
+        try:
+            if dialog.exec_() == OnboardingView.Accepted:
+                self._apply_updated_config(dialog.updated_config())
+            elif not self.config.get("first_run_completed", False):
+                cfg = dict(self.config)
+                cfg["first_run_completed"] = True
+                self._apply_updated_config(cfg)
+        finally:
+            self._active_onboarding = None
+
+    def open_preferences(self) -> None:
+        """Display the preferences dialog and persist updated settings."""
+        if self._active_preferences is not None:
+            self._active_preferences.raise_()
+            self._active_preferences.activateWindow()
+            return
+        dialog = PreferencesView(self.config, parent=self.main_window)
+        self._active_preferences = dialog
+        try:
+            if dialog.exec_() == PreferencesView.Accepted:
+                self._apply_updated_config(dialog.updated_config())
+        finally:
+            self._active_preferences = None
+
+    def _sync_donut_custom_target(self) -> None:
+        custom_cfg = self.config.get("custom_target", {})
+        configured = bool(custom_cfg.get("configured", False))
+        val = float(custom_cfg.get("value", 150.0))
+        unit = str(custom_cfg.get("unit", "KB"))
+        target_bytes = int(custom_cfg.get("target_bytes", 150 * KB_BYTES))
+
+        if not configured:
+            for section in (self.config.get("image", {}), self.config.get("pdf", {})):
+                if section.get("preset") == "Custom":
+                    target_bytes = int(section.get("target_bytes", target_bytes))
+                    val = float(section.get("custom_value", val))
+                    unit = str(section.get("custom_unit", unit))
+                    configured = True
+                    break
+
+        self.donut.set_custom_target(
+            target_bytes,
+            value=val,
+            unit=unit,
+            configured=configured,
+        )
+
+    def _on_donut_custom_target_updated(
+        self,
+        value: float,
+        unit: str,
+        target_bytes: int,
+    ) -> None:
+        updated = apply_custom_target_to_config(self.config, value, unit)
+        self._apply_updated_config(updated)
+
+    def _apply_updated_config(self, new_config: Dict[str, Any]) -> None:
+        self.config = self.config_store.save(new_config)
+        self.pipeline.update_config(self.config)
+        self.key_listener.set_target_key(str(self.config.get("trigger_key", "ctrl")))
+        self.key_listener.set_dwell_ms(int(self.config.get("dwell_ms", DEFAULT_DWELL_MS)))
+        self._sync_donut_custom_target()
+        self._apply_theme()
+        self.main_window.update_config_summary(self.config)
+
+    def _on_hold_started(self) -> None:
+        if self._stopping:
+            return
+        self._hover_release_grace.stop()
+        if self.donut.state == DonutState.COMPRESSING:
+            return
+        if self.donut.isVisible() and self.donut.is_manual_pinned:
+            self.donut.raise_()
+            return
+        self.donut.summon(manual_pinned=False)
+
+    def _on_hold_ended(self) -> None:
+        if self._stopping:
+            return
+        if self.donut.state == DonutState.COMPRESSING or self.donut.is_manual_pinned:
+            return
+        if self.donut.state == DonutState.HOVER_READY:
+            # Brief grace period in case Ctrl and mouse button are released together
+            self._hover_release_grace.start(350)
+            return
+        if self.donut.state == DonutState.SUMMONED:
+            self.donut.hide_overlay()
+
+    def _hide_if_not_active(self) -> None:
+        if (
+            not self.donut.is_manual_pinned
+            and self.donut.state in (DonutState.SUMMONED, DonutState.HOVER_READY)
+        ):
+            self.donut.hide_overlay()
+
+    def _on_cancel_triggered(self) -> None:
+        self._hover_release_grace.stop()
+        self.key_listener.cancel_hold()
+        if self.donut.state == DonutState.COMPRESSING:
+            self.cancel_active_batch()
+        self.donut.hide_overlay()
+
+    def enqueue_files(
+        self,
+        paths: List[Path],
+        target_override: Optional[DropTargetOverride] = None,
+    ) -> None:
+        """Queue one or more dropped/selected file paths for background compression."""
+        if self._stopping:
+            return
+        clean_paths: List[Path] = []
+        seen = set()
+        for raw in paths:
+            if not raw:
+                continue
+            path = Path(raw)
+            key = str(path.resolve()) if path.exists() else str(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            clean_paths.append(path)
+        if not clean_paths:
+            return
+        self._pending_batches.append((clean_paths, target_override))
+        if self._worker_thread is None:
+            self._start_next_batch()
+        else:
+            self.main_window.queue_view.set_queued_batches_count(len(self._pending_batches))
+
+    def _start_next_batch(self) -> None:
+        if not self._pending_batches:
+            return
+        paths, target_override = self._pending_batches.popleft()
+        self._active_jobs = [
+            CompressionJob(source_path=p, target_override=target_override)
+            for p in paths
+        ]
+
+        self.main_window.queue_view.set_jobs(self._active_jobs)
+        self.main_window.switch_to_queue_tab()
+        self.donut.set_compressing(
+            5,
+            f"{len(paths)} file" if len(paths) == 1 else f"{len(paths)} files",
+        )
+
+        max_workers = int(self.config.get("batch_concurrency", 2))
+        thread = QThread(self)
+        worker = _BatchWorker(
+            jobs=self._active_jobs,
+            pipeline=self.pipeline,
+            max_workers=max_workers,
+        )
+        worker.moveToThread(thread)
+
+        thread.started.connect(worker.run)
+        worker.job_progress.connect(self._on_job_progress)
+        worker.job_finished.connect(self._on_job_finished)
+        worker.batch_finished.connect(self._on_batch_finished)
+        worker.batch_finished.connect(thread.quit)
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._on_worker_thread_finished)
+        thread.finished.connect(thread.deleteLater)
+
+        self._worker_thread = thread
+        self._worker = worker
+        thread.start()
+
+    def _on_worker_thread_finished(self) -> None:
+        self._worker = None
+        self._worker_thread = None
+        if not self._stopping and self._pending_batches:
+            self._start_next_batch()
+
+    def cancel_active_batch(self) -> None:
+        """Cancel currently running background batch compression safely."""
+        if self._worker is not None:
+            self._worker.request_cancel()
+
+    def _on_job_progress(self, index: int, progress: int) -> None:
+        if 0 <= index < len(self._active_jobs):
+            self._active_jobs[index].progress = progress
+        self.main_window.queue_view.update_job_progress(index, progress)
+
+        if self._active_jobs:
+            avg = int(sum(j.progress for j in self._active_jobs) / len(self._active_jobs))
+            self.donut.set_compressing(avg)
+
+    def _on_job_finished(self, index: int, job: CompressionJob) -> None:
+        if 0 <= index < len(self._active_jobs):
+            self._active_jobs[index] = job
+        self.main_window.queue_view.update_job(index, job)
+
+    def _on_batch_finished(self, jobs: List[CompressionJob]) -> None:
+        self._worker = None
+
+        self.main_window.queue_view.mark_batch_finished(jobs)
+        self.main_window.results_view.add_results(jobs)
+        self.main_window.switch_to_results_tab()
+
+        self._present_batch_outcome(jobs)
+        self.batch_completed.emit(jobs)
+
+    def _present_batch_outcome(self, jobs: List[CompressionJob]) -> None:
+        if not jobs:
+            self.donut.hide_overlay()
+            return
+
+        total = len(jobs)
+        errors = [j for j in jobs if j.status == JobStatus.ERROR]
+        warnings = [j for j in jobs if j.status == JobStatus.WARNING]
+        cancelled = [j for j in jobs if j.status == JobStatus.CANCELLED]
+        succeeded = [j for j in jobs if j.status in (JobStatus.SUCCESS, JobStatus.SKIPPED)]
+
+        orig_sum = sum(j.original_size for j in jobs if j.original_size > 0)
+        comp_sum = sum(j.compressed_size for j in jobs if j.compressed_size > 0)
+        saved_bytes, _, pct_badge = format_reduction(orig_sum, comp_sum)
+
+        if len(cancelled) == total:
+            self.donut.hide_overlay()
+            return
+
+        if len(errors) == total:
+            title = "Error"
+            if total == 1:
+                err_txt = (errors[0].error_message or "").lower()
+                if "ghostscript" in err_txt:
+                    sub = "No Ghostscript"
+                elif "folder" in err_txt:
+                    sub = "Folder"
+                elif "empty" in err_txt:
+                    sub = "Empty file"
+                elif "not found" in err_txt:
+                    sub = "Not found"
+                else:
+                    sub = "Unsupported"
+            else:
+                sub = f"{total} failed"
+            self.donut.show_outcome(DonutState.ERROR, title, sub, auto_hide_ms=1900)
+        elif errors or warnings or cancelled:
+            title = pct_badge if saved_bytes > 0 else "Notice"
+            if errors:
+                sub = f"{len(errors)} failed"
+            elif warnings:
+                sub = f"{len(warnings)} above target"
+            else:
+                sub = f"{len(cancelled)} cancelled"
+            self.donut.show_outcome(DonutState.WARNING, title, sub, auto_hide_ms=2000)
+        else:
+            if all(j.skipped_already_smaller for j in succeeded):
+                self.donut.show_outcome(DonutState.SUCCESS, "Already smol", "Skipped", auto_hide_ms=1600)
+            else:
+                self.donut.show_outcome(
+                    DonutState.SUCCESS,
+                    pct_badge if saved_bytes > 0 else "Done",
+                    format_bytes(saved_bytes) + " saved" if saved_bytes > 0 else "Optimal",
+                    auto_hide_ms=1700,
+                )
+
+        if self.tray_icon is not None and self.config.get("show_notifications", True):
+            if errors:
+                if total == 1 and errors[0].error_message:
+                    msg = errors[0].error_message
+                else:
+                    msg = f"{len(succeeded) + len(warnings)}/{total} processed, {len(errors)} error(s)."
+            elif saved_bytes > 0:
+                msg = f"Saved {format_bytes(saved_bytes)} ({pct_badge}) across {total} file(s)."
+            else:
+                msg = f"Processed {total} file(s)."
+            self.tray_icon.showMessage("SMOL", msg, QSystemTrayIcon.Information, 3000)

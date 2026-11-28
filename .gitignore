@@ -1,0 +1,44 @@
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+*.egg
+pip-wheel-metadata/
+
+# Packaging & build outputs (keep build scripts and .spec files tracked)
+dist/
+build/*
+!build/scripts/
+!build/*.spec
+
+# Testing & coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Logs & local temporary / test artifacts
+*.log
+*.tmp
+*.bak
+*.swp
+*~
+*_smol.*
+!run_smol.sh
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
