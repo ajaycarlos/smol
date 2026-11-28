@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from enum import Enum
 import math
 from pathlib import Path
+import time
 from typing import Callable, List, Optional, Tuple
 
 from PyQt5.QtCore import (
@@ -261,6 +262,8 @@ class DonutOverlay(QWidget):
         self._placed_pos: Optional[Tuple[float, float]] = None
         self._repositioning: bool = False
         self._reposition_drag_offset: Optional[QPoint] = None
+        self._last_left_press_time: Optional[float] = None
+        self._last_left_press_pos: Optional[QPoint] = None
         self._locked_during_hover = False
 
         # Saved custom target state
@@ -525,8 +528,7 @@ class DonutOverlay(QWidget):
         self._radial_progress = 0.0
         self._branch_progress = 0.0
         self._state = DonutState.SUMMONED
-        self._repositioning = False
-        self._reposition_drag_offset = None
+        self._clear_reposition_state()
         self._status_title = "SMOL"
         self._status_subtitle = "Drop file"
         self._scale_target = 1.0
@@ -641,9 +643,7 @@ class DonutOverlay(QWidget):
         self._state = DonutState.IDLE
         self._manual_pinned = False
         self._drag_active = False
-        self._repositioning = False
-        self._reposition_drag_offset = None
-        self.unsetCursor()
+        self._clear_reposition_state()
         self._locked_during_hover = False
         self._hover_count = 0
         self._progress = 0.0
@@ -927,17 +927,44 @@ class DonutOverlay(QWidget):
                 self.update()
         super().mouseMoveEvent(event)
 
+    def _clear_reposition_state(self) -> None:
+        self._repositioning = False
+        self._reposition_drag_offset = None
+        self._last_left_press_time = None
+        self._last_left_press_pos = None
+        if QWidget.mouseGrabber() is self:
+            self.releaseMouse()
+        self.unsetCursor()
+
+    def _is_double_click_press(self, event) -> bool:
+        """Return True if a left press falls within the double-click window of the prior press."""
+        if self._last_left_press_time is None or self._last_left_press_pos is None:
+            return False
+        interval_ms = max(450, QApplication.doubleClickInterval())
+        elapsed = time.monotonic() - self._last_left_press_time
+        if elapsed > (interval_ms / 1000.0):
+            return False
+        delta = event.globalPos() - self._last_left_press_pos
+        return math.hypot(delta.x(), delta.y()) <= 18.0
+
     def _begin_reposition(self, event) -> None:
         self._repositioning = True
         self._reposition_drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+        self._last_left_press_time = None
+        self._last_left_press_pos = None
         self._manual_pinned = True
         self._status_title = "Move"
         self._status_subtitle = "Release to place"
         self.setCursor(Qt.ClosedHandCursor)
+        if self.isVisible() and QWidget.mouseGrabber() is not self:
+            self.grabMouse()
         self.update()
         event.accept()
 
     def mouseDoubleClickEvent(self, event) -> None:
+        if self._repositioning and event.button() == Qt.LeftButton:
+            event.accept()
+            return
         if (
             event.button() == Qt.LeftButton
             and not self._drag_active
@@ -949,7 +976,8 @@ class DonutOverlay(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if self._repositioning and event.button() == Qt.LeftButton:
-            self._reposition_drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+            if self._reposition_drag_offset is None:
+                self._reposition_drag_offset = event.globalPos() - self.frameGeometry().topLeft()
             event.accept()
             return
 
@@ -957,9 +985,13 @@ class DonutOverlay(QWidget):
             event.button() == Qt.LeftButton
             and not self._drag_active
             and self._state in (DonutState.SUMMONED, DonutState.HOVER_READY)
-            and self._is_trigger_key_held(event)
         ):
-            self._begin_reposition(event)
+            if self._is_trigger_key_held(event) or self._is_double_click_press(event):
+                self._begin_reposition(event)
+                return
+            self._last_left_press_time = time.monotonic()
+            self._last_left_press_pos = event.globalPos()
+            event.accept()
             return
 
         if (
@@ -978,9 +1010,7 @@ class DonutOverlay(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         if self._repositioning and event.button() == Qt.LeftButton:
-            self._repositioning = False
-            self._reposition_drag_offset = None
-            self.unsetCursor()
+            self._clear_reposition_state()
             self._status_title = "SMOL"
             self._status_subtitle = "Drop file"
             self.update()
@@ -1010,9 +1040,7 @@ class DonutOverlay(QWidget):
         paths = self._extract_local_paths(event.mimeData())
         if paths:
             self._hide_timer.stop()
-            self._repositioning = False
-            self._reposition_drag_offset = None
-            self.unsetCursor()
+            self._clear_reposition_state()
             self._drag_active = True
             self._locked_during_hover = True
             self._hover_count = len(paths)

@@ -1095,6 +1095,97 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(len(dropped_batches[0]), 1)
         controller.stop()
 
+    def test_repositioning_starts_on_second_click_without_third_click(self) -> None:
+        store = ConfigStore(self.root / "second_click_reposition_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        controller.main_window.home_summon_btn.click()
+        self.assertTrue(controller.donut.isVisible())
+        start_pos = controller.donut.pos()
+
+        local_center = QPoint(controller.donut.width() // 2, controller.donut.height() // 2)
+        global_start = start_pos + local_center
+        global_second_click = global_start + QPoint(4, 3)
+        global_drag = global_second_click + QPoint(95, 70)
+
+        # First click (press + release): must NOT start repositioning
+        controller.donut.mousePressEvent(
+            QMouseEvent(
+                QEvent.MouseButtonPress,
+                local_center,
+                global_start,
+                Qt.LeftButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            )
+        )
+        self.assertFalse(controller.donut.is_repositioning)
+        controller.donut.mouseReleaseEvent(
+            QMouseEvent(
+                QEvent.MouseButtonRelease,
+                local_center,
+                global_start,
+                Qt.LeftButton,
+                Qt.NoButton,
+                Qt.NoModifier,
+            )
+        )
+        self.assertFalse(controller.donut.is_repositioning)
+
+        # Second click (press + optional Qt DblClick + hold & move): starts immediately on 2nd click
+        controller.donut.mousePressEvent(
+            QMouseEvent(
+                QEvent.MouseButtonPress,
+                local_center,
+                global_second_click,
+                Qt.LeftButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            )
+        )
+        self.assertTrue(controller.donut.is_repositioning)
+
+        controller.donut.mouseDoubleClickEvent(
+            QMouseEvent(
+                QEvent.MouseButtonDblClick,
+                local_center,
+                global_second_click,
+                Qt.LeftButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            )
+        )
+        self.assertTrue(controller.donut.is_repositioning)
+
+        controller.donut.mouseMoveEvent(
+            QMouseEvent(
+                QEvent.MouseMove,
+                local_center,
+                global_drag,
+                Qt.LeftButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            )
+        )
+        placed = controller.donut.placed_position
+        self.assertIsNotNone(placed)
+        self.assertNotEqual((start_pos.x(), start_pos.y()), placed)
+
+        controller.donut.mouseReleaseEvent(
+            QMouseEvent(
+                QEvent.MouseButtonRelease,
+                local_center,
+                global_drag,
+                Qt.LeftButton,
+                Qt.NoButton,
+                Qt.NoModifier,
+            )
+        )
+        self.assertFalse(controller.donut.is_repositioning)
+        self.assertEqual(controller.config.get("donut_position"), [int(placed[0]), int(placed[1])])
+        controller.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
