@@ -10,7 +10,7 @@ from pathlib import Path
 import threading
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import QObject, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import QObject, Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon
 
@@ -27,6 +27,7 @@ from smol.ui.theme import build_stylesheet
 from smol.utils.file_ops import GLOBAL_TEMP_MANAGER
 from smol.utils.formatting import format_bytes, format_reduction
 from smol.utils.resources import get_asset_path
+from smol.utils.single_instance import SingleInstanceGuard
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,12 @@ class _HotkeyBridge(QObject):
     hold_started = pyqtSignal()
     hold_ended = pyqtSignal()
     cancel_triggered = pyqtSignal()
+
+
+class _ActivationBridge(QObject):
+    """Thread-safe signal bridge from single-instance IPC thread into Qt main loop."""
+
+    activation_requested = pyqtSignal()
 
 
 class _BatchWorker(QObject):
@@ -82,11 +89,13 @@ class AppController(QObject):
         app: QApplication,
         config_store: Optional[ConfigStore] = None,
         platform_hooks: Optional[PlatformHooksBase] = None,
+        instance_guard: Optional[SingleInstanceGuard] = None,
     ) -> None:
         super().__init__()
         self.app = app
         self.config_store = config_store or ConfigStore()
         self.platform_hooks = platform_hooks or create_platform_hooks()
+        self._instance_guard = instance_guard
 
         self.config: Dict[str, Any] = self.config_store.load()
         self.pipeline = CompressionPipeline(config=self.config)
@@ -95,6 +104,13 @@ class AppController(QObject):
         self._hotkey_bridge.hold_started.connect(self._on_hold_started)
         self._hotkey_bridge.hold_ended.connect(self._on_hold_ended)
         self._hotkey_bridge.cancel_triggered.connect(self._on_cancel_triggered)
+
+        self._activation_bridge = _ActivationBridge()
+        self._activation_bridge.activation_requested.connect(self.activate_existing_instance)
+        if self._instance_guard is not None:
+            self._instance_guard.set_activate_callback(
+                self._activation_bridge.activation_requested.emit
+            )
 
         self.key_listener = KeyHoldListener(
             target_key=str(self.config.get("trigger_key", "ctrl")),
@@ -225,8 +241,12 @@ class AppController(QObject):
 
         if self.tray_icon is not None:
             self.tray_icon.hide()
+            self.tray_icon.deleteLater()
+            self.tray_icon = None
 
         GLOBAL_TEMP_MANAGER.cleanup_all()
+        if self._instance_guard is not None:
+            self._instance_guard.release()
 
     def quit_application(self) -> None:
         """Explicitly quit SMOL from tray or shortcut, bypassing hide-to-tray."""
@@ -309,9 +329,19 @@ class AppController(QObject):
             self._tray_donut_action.setText("Hide Donut" if visible else "Summon Donut")
 
     def _show_main_window(self) -> None:
-        self.main_window.show()
+        if self.main_window.isMinimized():
+            self.main_window.setWindowState(
+                (self.main_window.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive
+            )
+        self.main_window.showNormal()
         self.main_window.raise_()
         self.main_window.activateWindow()
+
+    def activate_existing_instance(self) -> None:
+        """Bring the existing SMOL window to the front on duplicate launch."""
+        if self._stopping:
+            return
+        self._show_main_window()
 
     def toggle_donut_manual(self) -> None:
         """Toggle floating donut manually (test overlay or fallback on restricted hosts)."""
