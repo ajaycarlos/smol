@@ -697,35 +697,52 @@ class TestUIAndPlatform(unittest.TestCase):
         hint = controller.main_window.donut_hint_lbl.text().lower()
         self.assertIn("test", tip)
         self.assertIn("fallback", tip)
-        self.assertIn("summon donut", hint)
-        self.assertEqual(controller.main_window.donut_btn.text(), "Summon Donut")
+        self.assertIn("summon smol", hint)
+        self.assertEqual(controller.main_window.donut_btn.text(), "Summon SMOL")
         self.assertFalse(controller.main_window.donut_btn.isChecked())
+        self.assertEqual(controller.main_window.home_summon_btn.text(), "Summon SMOL")
+        self.assertFalse(controller.main_window.home_summon_btn.isChecked())
 
-        # Toggle ON -> pinned open, button & state synchronized
-        controller.toggle_donut_manual()
+        # Toggle ON via GUI button click -> pinned open, button & state synchronized
+        controller.main_window.donut_btn.click()
         self.assertTrue(controller.donut.isVisible())
         self.assertTrue(controller.donut.is_manual_pinned)
         self.assertEqual(controller.donut.state, DonutState.SUMMONED)
-        self.assertEqual(controller.main_window.donut_btn.text(), "Hide Donut")
+        self.assertEqual(controller.main_window.donut_btn.text(), "Hide SMOL")
         self.assertTrue(controller.main_window.donut_btn.isChecked())
+        self.assertEqual(controller.main_window.home_summon_btn.text(), "Hide SMOL")
+        self.assertTrue(controller.main_window.home_summon_btn.isChecked())
 
         # Releasing Ctrl hold while manually pinned must NOT hide the pinned donut
         controller._on_hold_ended()
         self.assertTrue(controller.donut.isVisible())
 
-        # Toggle OFF -> hides cleanly with no orphaned state
-        controller.toggle_donut_manual()
+        # Toggle OFF via GUI button click -> hides cleanly with no orphaned state
+        controller.main_window.donut_btn.click()
         self.assertFalse(controller.donut.isVisible())
         self.assertFalse(controller.donut.is_manual_pinned)
         self.assertEqual(controller.donut.state, DonutState.IDLE)
-        self.assertEqual(controller.main_window.donut_btn.text(), "Summon Donut")
+        self.assertEqual(controller.main_window.donut_btn.text(), "Summon SMOL")
+        self.assertFalse(controller.main_window.donut_btn.isChecked())
+        self.assertEqual(controller.main_window.home_summon_btn.text(), "Summon SMOL")
+        self.assertFalse(controller.main_window.home_summon_btn.isChecked())
+
+        # Clicking Hide SMOL while showing outcome (SUCCESS) must also hide cleanly
+        controller.donut.show_outcome(DonutState.SUCCESS, "-30%", "50 KB saved", auto_hide_ms=0)
+        self.assertTrue(controller.donut.isVisible())
+        controller.main_window.donut_btn.click()
+        self.assertFalse(controller.donut.isVisible())
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+        self.assertEqual(controller.main_window.donut_btn.text(), "Summon SMOL")
         self.assertFalse(controller.main_window.donut_btn.isChecked())
 
         # Toggling while COMPRESSING must NOT clobber active compression progress
         controller.donut.set_compressing(42, "1 file")
-        controller.toggle_donut_manual()
+        controller.main_window.donut_btn.click()
         self.assertEqual(controller.donut.state, DonutState.COMPRESSING)
         self.assertTrue(controller.donut.isVisible())
+        self.assertTrue(controller.main_window.donut_btn.isChecked())
+        self.assertEqual(controller.main_window.donut_btn.text(), "Hide SMOL")
 
         # Platform status banner reports restricted/limited hooks accurately
         caps = PlatformCapabilities(
@@ -750,6 +767,124 @@ class TestUIAndPlatform(unittest.TestCase):
         controller.main_window.close()
         self.assertFalse(controller.main_window.isVisible())
         self.assertEqual(minimized, [True])
+        controller.stop()
+
+    def test_main_window_dashboard_has_no_file_chooser_drop_zone(self) -> None:
+        store = ConfigStore(self.root / "dashboard_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        mw = controller.main_window
+        self.assertFalse(hasattr(mw, "drop_zone"))
+        self.assertFalse(hasattr(mw, "files_submitted"))
+        self.assertFalse(hasattr(mw, "_open_file_picker"))
+
+        # Navigation rail switches cleanly between all 5 dashboard sections
+        self.assertEqual(mw.stack.count(), 5)
+        mw.switch_to_queue_tab()
+        self.assertEqual(mw.stack.currentWidget(), mw.batch_results_page)
+        self.assertEqual(mw.tabs.currentWidget(), mw.queue_view)
+        mw.switch_to_results_tab()
+        self.assertEqual(mw.tabs.currentWidget(), mw.results_view)
+        controller.stop()
+
+    def test_trigger_key_drag_repositions_donut_and_preserves_drop_support(self) -> None:
+        sample = self.root / "repositioned.jpg"
+        rng = random.Random(11)
+        im = Image.new("RGB", (600, 400))
+        draw = ImageDraw.Draw(im)
+        for _ in range(120):
+            x0, y0 = rng.randint(0, 520), rng.randint(0, 320)
+            draw.rectangle((x0, y0, x0 + 60, y0 + 60), fill=(rng.randint(0, 255), 110, 180))
+        im.save(str(sample), "JPEG", quality=92)
+
+        store = ConfigStore(self.root / "reposition_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        controller.main_window.donut_btn.click()
+        self.assertTrue(controller.donut.isVisible())
+        start_pos = controller.donut.pos()
+
+        # Hold Ctrl + left-drag the donut itself to a new screen position
+        local_center = QPoint(controller.donut.width() // 2, controller.donut.height() // 2)
+        global_start = start_pos + local_center
+        global_end = global_start + QPoint(95, 70)
+
+        press_ev = QMouseEvent(
+            QEvent.MouseButtonPress,
+            local_center,
+            global_start,
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.ControlModifier,
+        )
+        controller.donut.mousePressEvent(press_ev)
+        self.assertTrue(controller.donut.is_repositioning)
+
+        move_ev = QMouseEvent(
+            QEvent.MouseMove,
+            local_center,
+            global_end,
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.ControlModifier,
+        )
+        controller.donut.mouseMoveEvent(move_ev)
+
+        release_ev = QMouseEvent(
+            QEvent.MouseButtonRelease,
+            local_center,
+            global_end,
+            Qt.LeftButton,
+            Qt.NoButton,
+            Qt.ControlModifier,
+        )
+        controller.donut.mouseReleaseEvent(release_ev)
+        self.assertFalse(controller.donut.is_repositioning)
+
+        placed = controller.donut.placed_position
+        self.assertIsNotNone(placed)
+        self.assertNotEqual((start_pos.x(), start_pos.y()), placed)
+
+        # Hide and re-summon -> donut remembers its placed position
+        controller.main_window.donut_btn.click()
+        self.assertFalse(controller.donut.isVisible())
+        controller.main_window.donut_btn.click()
+        self.assertTrue(controller.donut.isVisible())
+        self.assertEqual((controller.donut.x(), controller.donut.y()), placed)
+
+        # Dragging a file onto the repositioned donut's radial target still works
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+        cx = controller.donut.width() / 2.0
+        cy = controller.donut.height() / 2.0
+        step = 360.0 / float(len(controller.donut.segments))
+        rad = math.radians((step / 2.0) - 90.0)
+        drop_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
+
+        controller.donut.dragEnterEvent(
+            QDragEnterEvent(drop_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
+        dropped_batches = []
+        controller.batch_completed.connect(lambda jobs: dropped_batches.append(jobs))
+        controller.donut.dropEvent(
+            QDropEvent(drop_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertEqual(controller.donut.state, DonutState.COMPRESSING)
+
+        loop = QEventLoop()
+        QTimer.singleShot(5000, loop.quit)
+        controller.batch_completed.connect(lambda _jobs: loop.quit())
+        loop.exec_()
+        self.assertEqual(len(dropped_batches), 1)
+        self.assertEqual(len(dropped_batches[0]), 1)
+
+        # Resetting position clears saved placement
+        controller._reset_donut_position()
+        self.assertIsNone(controller.donut.placed_position)
+        self.assertIsNone(controller.config.get("donut_position"))
         controller.stop()
 
     def test_listener_os_state_sync_recovers_missed_drag_and_release(self) -> None:

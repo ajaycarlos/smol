@@ -65,6 +65,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "theme": "auto",  # "auto", "dark", "light"
     "first_run_completed": False,
     "batch_concurrency": 2,
+    "donut_position": None,  # Optional [x, y] screen coordinates when user-placed
     "custom_target": deepcopy(DEFAULT_CUSTOM_TARGET),
     "image": deepcopy(DEFAULT_IMAGE_SETTINGS),
     "pdf": deepcopy(DEFAULT_PDF_SETTINGS),

@@ -261,6 +261,15 @@ def sanitize_config(data: Dict[str, Any]) -> Dict[str, Any]:
         concurrency = 2
     merged["batch_concurrency"] = max(1, min(4, concurrency))
 
+    raw_pos = merged.get("donut_position")
+    if isinstance(raw_pos, (list, tuple)) and len(raw_pos) == 2:
+        try:
+            merged["donut_position"] = [int(raw_pos[0]), int(raw_pos[1])]
+        except (TypeError, ValueError):
+            merged["donut_position"] = None
+    else:
+        merged["donut_position"] = None
+
     merged["image"] = _sanitize_media_section(
         merged.get("image", {}) if isinstance(merged.get("image"), dict) else {},
         DEFAULT_CONFIG["image"],

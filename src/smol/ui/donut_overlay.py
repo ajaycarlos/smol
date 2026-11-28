@@ -203,6 +203,7 @@ class DonutOverlay(QWidget):
     files_dropped = pyqtSignal(list)
     files_dropped_with_override = pyqtSignal(list, object)
     custom_target_updated = pyqtSignal(float, str, int)
+    position_changed = pyqtSignal(int, int)
     cancel_requested = pyqtSignal()
     visibility_changed = pyqtSignal(bool)
 
@@ -221,11 +222,15 @@ class DonutOverlay(QWidget):
         self,
         cursor_provider: Optional[Callable[[], Tuple[int, int]]] = None,
         mouse_pressed_provider: Optional[Callable[[], bool]] = None,
+        trigger_key: str = "ctrl",
+        trigger_key_pressed_provider: Optional[Callable[[], bool]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._cursor_provider = cursor_provider
         self._mouse_pressed_provider = mouse_pressed_provider
+        self._trigger_key = str(trigger_key or "ctrl").strip().lower()
+        self._trigger_key_pressed_provider = trigger_key_pressed_provider
 
         self.setWindowFlags(
             Qt.FramelessWindowHint
@@ -253,6 +258,9 @@ class DonutOverlay(QWidget):
         self._scale_target: float = 1.0
         self._pos_x: Optional[float] = None
         self._pos_y: Optional[float] = None
+        self._placed_pos: Optional[Tuple[float, float]] = None
+        self._repositioning: bool = False
+        self._reposition_drag_offset: Optional[QPoint] = None
         self._locked_during_hover = False
 
         # Saved custom target state
@@ -322,6 +330,37 @@ class DonutOverlay(QWidget):
     @property
     def is_drag_active(self) -> bool:
         return self._drag_active
+
+    @property
+    def is_repositioning(self) -> bool:
+        return self._repositioning
+
+    @property
+    def placed_position(self) -> Optional[Tuple[int, int]]:
+        if self._placed_pos is None:
+            return None
+        return (int(round(self._placed_pos[0])), int(round(self._placed_pos[1])))
+
+    def set_trigger_key(self, trigger_key: str) -> None:
+        self._trigger_key = str(trigger_key or "ctrl").strip().lower()
+
+    def set_placed_position(self, x: Optional[int], y: Optional[int]) -> None:
+        """Set or clear a user-placed screen origin for the donut."""
+        if x is None or y is None:
+            self._placed_pos = None
+            return
+        cx, cy = self._clamp_window_origin(float(x), float(y))
+        self._placed_pos = (cx, cy)
+        if self.isVisible():
+            self._pos_x = cx
+            self._pos_y = cy
+            self.move(int(round(cx)), int(round(cy)))
+
+    def reset_placed_position(self) -> None:
+        """Clear any user-placed position so the donut follows the cursor again."""
+        self._placed_pos = None
+        if self.isVisible() and not self._repositioning:
+            self._snap_to_cursor(initial=True)
 
     def set_drag_active(self, active: bool) -> None:
         """Explicitly mark whether an active file drag session is approaching/hovering."""
@@ -486,12 +525,20 @@ class DonutOverlay(QWidget):
         self._radial_progress = 0.0
         self._branch_progress = 0.0
         self._state = DonutState.SUMMONED
+        self._repositioning = False
+        self._reposition_drag_offset = None
         self._status_title = "SMOL"
         self._status_subtitle = "Drop file"
         self._scale_target = 1.0
         if not was_visible:
             self._scale_current = 0.65
-            self._snap_to_cursor(initial=True)
+            if self._placed_pos is not None:
+                px, py = self._clamp_window_origin(self._placed_pos[0], self._placed_pos[1])
+                self._pos_x = px
+                self._pos_y = py
+                self.move(int(round(px)), int(round(py)))
+            else:
+                self._snap_to_cursor(initial=True)
             self.show()
             self.raise_()
         if not self._anim_timer.isActive():
@@ -519,7 +566,13 @@ class DonutOverlay(QWidget):
         self._status_subtitle = label or "Smolifying"
         self._scale_target = 1.02
         if not was_visible:
-            self._snap_to_cursor(initial=True)
+            if self._placed_pos is not None:
+                px, py = self._clamp_window_origin(self._placed_pos[0], self._placed_pos[1])
+                self._pos_x = px
+                self._pos_y = py
+                self.move(int(round(px)), int(round(py)))
+            else:
+                self._snap_to_cursor(initial=True)
             self.show()
             self.raise_()
         if not self._anim_timer.isActive():
@@ -554,7 +607,13 @@ class DonutOverlay(QWidget):
         self._status_subtitle = subtitle
         self._scale_target = 1.06 if state == DonutState.SUCCESS else 1.0
         if not was_visible:
-            self._snap_to_cursor(initial=True)
+            if self._placed_pos is not None:
+                px, py = self._clamp_window_origin(self._placed_pos[0], self._placed_pos[1])
+                self._pos_x = px
+                self._pos_y = py
+                self.move(int(round(px)), int(round(py)))
+            else:
+                self._snap_to_cursor(initial=True)
             self.show()
             self.raise_()
         if not self._anim_timer.isActive():
@@ -582,6 +641,9 @@ class DonutOverlay(QWidget):
         self._state = DonutState.IDLE
         self._manual_pinned = False
         self._drag_active = False
+        self._repositioning = False
+        self._reposition_drag_offset = None
+        self.unsetCursor()
         self._locked_during_hover = False
         self._hover_count = 0
         self._progress = 0.0
@@ -813,7 +875,39 @@ class DonutOverlay(QWidget):
             return
         super().keyPressEvent(event)
 
+    def _is_trigger_key_held(self, event=None) -> bool:
+        """Return True if the configured trigger key is currently pressed."""
+        if self._trigger_key_pressed_provider is not None:
+            try:
+                if self._trigger_key_pressed_provider():
+                    return True
+            except Exception:
+                pass
+
+        mods = event.modifiers() if event is not None else QApplication.keyboardModifiers()
+        key = self._trigger_key
+        if key in ("ctrl", "ctrl_l", "ctrl_r", "control"):
+            return bool(mods & Qt.ControlModifier)
+        if key in ("alt", "alt_l", "alt_r", "alt_gr"):
+            return bool(mods & Qt.AltModifier)
+        if key in ("shift", "shift_l", "shift_r"):
+            return bool(mods & Qt.ShiftModifier)
+        if key in ("super", "super_l", "super_r", "meta", "win", "cmd"):
+            return bool(mods & Qt.MetaModifier)
+        return False
+
     def mouseMoveEvent(self, event) -> None:
+        if self._repositioning:
+            offset = self._reposition_drag_offset or QPoint(self.width() // 2, self.height() // 2)
+            raw_top_left = event.globalPos() - offset
+            tx, ty = self._clamp_window_origin(float(raw_top_left.x()), float(raw_top_left.y()))
+            self._pos_x = tx
+            self._pos_y = ty
+            self._placed_pos = (tx, ty)
+            self.move(int(round(tx)), int(round(ty)))
+            event.accept()
+            return
+
         # Never expand radial target options on casual cursor hover; only respond when
         # a file drag session is actively in progress.
         if self._state in (DonutState.SUMMONED, DonutState.HOVER_READY):
@@ -835,6 +929,22 @@ class DonutOverlay(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if (
+            event.button() == Qt.LeftButton
+            and not self._drag_active
+            and self._state in (DonutState.SUMMONED, DonutState.HOVER_READY)
+            and self._is_trigger_key_held(event)
+        ):
+            self._repositioning = True
+            self._reposition_drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+            self._manual_pinned = True
+            self._status_title = "Move"
+            self._status_subtitle = "Release to place"
+            self.setCursor(Qt.ClosedHandCursor)
+            self.update()
+            event.accept()
+            return
+
+        if (
             self._drag_active
             and event.button() == Qt.LeftButton
             and self._state in (DonutState.SUMMONED, DonutState.HOVER_READY)
@@ -847,6 +957,23 @@ class DonutOverlay(QWidget):
                 QTimer.singleShot(0, self.open_custom_target_dialog)
                 return
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._repositioning and event.button() == Qt.LeftButton:
+            self._repositioning = False
+            self._reposition_drag_offset = None
+            self.unsetCursor()
+            self._status_title = "SMOL"
+            self._status_subtitle = "Drop file"
+            self.update()
+            if self._placed_pos is not None:
+                self.position_changed.emit(
+                    int(round(self._placed_pos[0])),
+                    int(round(self._placed_pos[1])),
+                )
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def leaveEvent(self, event) -> None:
         if self._state in (DonutState.SUMMONED, DonutState.HOVER_READY):
@@ -865,6 +992,9 @@ class DonutOverlay(QWidget):
         paths = self._extract_local_paths(event.mimeData())
         if paths:
             self._hide_timer.stop()
+            self._repositioning = False
+            self._reposition_drag_offset = None
+            self.unsetCursor()
             self._drag_active = True
             self._locked_during_hover = True
             self._hover_count = len(paths)
@@ -976,22 +1106,22 @@ class DonutOverlay(QWidget):
                 pass
         return bool(QApplication.mouseButtons() & Qt.LeftButton)
 
-    def _target_window_origin(self) -> Tuple[float, float]:
-        cx, cy = self._query_cursor()
+    def _clamp_window_origin(self, tx: float, ty: float) -> Tuple[float, float]:
         half = self._CANVAS_SIZE / 2.0
-        tx = cx - half
-        ty = cy - half
-
         screen = (
-            QApplication.screenAt(QPoint(int(round(cx)), int(round(cy))))
+            QApplication.screenAt(QPoint(int(round(tx + half)), int(round(ty + half))))
             or QApplication.primaryScreen()
         )
         if screen is not None:
             geom = screen.availableGeometry()
             tx = max(float(geom.left()), min(float(geom.right() - self._CANVAS_SIZE), tx))
             ty = max(float(geom.top()), min(float(geom.bottom() - self._CANVAS_SIZE), ty))
-
         return tx, ty
+
+    def _target_window_origin(self) -> Tuple[float, float]:
+        cx, cy = self._query_cursor()
+        half = self._CANVAS_SIZE / 2.0
+        return self._clamp_window_origin(cx - half, cy - half)
 
     def _snap_to_cursor(self, initial: bool = False) -> None:
         tx, ty = self._target_window_origin()
@@ -1033,6 +1163,8 @@ class DonutOverlay(QWidget):
             self._state == DonutState.SUMMONED
             and not self._locked_during_hover
             and not self._manual_pinned
+            and not self._repositioning
+            and self._placed_pos is None
         ):
             self._snap_to_cursor(initial=False)
 

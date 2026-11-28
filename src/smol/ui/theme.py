@@ -147,6 +147,40 @@ QFrame#StatusBanner {{
     border-radius: 8px;
 }}
 
+QFrame#Sidebar {{
+    background-color: {p.card_alt_bg};
+    border-right: 1px solid {p.border};
+}}
+
+QPushButton#NavButton {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 9px 12px;
+    text-align: left;
+    color: {p.text_muted};
+    font-weight: 500;
+}}
+
+QPushButton#NavButton:hover {{
+    background-color: {p.card_bg};
+    color: {p.text_primary};
+    border-color: {p.border};
+}}
+
+QPushButton#NavButton:checked {{
+    background-color: {p.accent_soft};
+    border: 1px solid {p.accent};
+    color: {p.text_primary};
+    font-weight: 600;
+}}
+
+QFrame#HeroCard {{
+    background-color: {p.card_bg};
+    border: 1px solid {p.border_strong};
+    border-radius: 12px;
+}}
+
 QPushButton {{
     background-color: {p.card_bg};
     border: 1px solid {p.border_strong};

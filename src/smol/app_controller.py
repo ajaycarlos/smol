@@ -126,7 +126,12 @@ class AppController(QObject):
         self.donut = DonutOverlay(
             cursor_provider=self.platform_hooks.get_cursor_position,
             mouse_pressed_provider=self.platform_hooks.is_left_mouse_pressed,
+            trigger_key=str(self.config.get("trigger_key", "ctrl")),
+            trigger_key_pressed_provider=self._is_trigger_key_pressed,
         )
+        saved_pos = self.config.get("donut_position")
+        if isinstance(saved_pos, (list, tuple)) and len(saved_pos) == 2:
+            self.donut.set_placed_position(int(saved_pos[0]), int(saved_pos[1]))
         self._sync_donut_custom_target()
         self.main_window = MainWindow()
         self.tray_icon: Optional[QSystemTrayIcon] = None
@@ -150,13 +155,15 @@ class AppController(QObject):
     def _connect_signals(self) -> None:
         self.donut.files_dropped_with_override.connect(self.enqueue_files)
         self.donut.custom_target_updated.connect(self._on_donut_custom_target_updated)
+        self.donut.position_changed.connect(self._on_donut_position_changed)
         self.donut.cancel_requested.connect(self._on_cancel_triggered)
         self.donut.visibility_changed.connect(self._on_donut_visibility_changed)
 
-        self.main_window.files_submitted.connect(self.enqueue_files)
         self.main_window.preferences_requested.connect(self.open_preferences)
         self.main_window.onboarding_requested.connect(self.open_onboarding)
         self.main_window.summon_donut_requested.connect(self.toggle_donut_manual)
+        self.main_window.reset_donut_position_requested.connect(self._reset_donut_position)
+        self.main_window.config_updated.connect(self._apply_updated_config)
         self.main_window.minimized_to_tray.connect(self._on_main_window_minimized_to_tray)
         self.main_window.quit_requested.connect(self.quit_application)
         self.main_window.queue_view.cancel_requested.connect(self.cancel_active_batch)
@@ -281,7 +288,7 @@ class AppController(QObject):
         open_act.triggered.connect(self._show_main_window)
         menu.addAction(open_act)
 
-        donut_act = QAction("Summon Donut", menu)
+        donut_act = QAction("Summon SMOL", menu)
         donut_act.triggered.connect(self.toggle_donut_manual)
         menu.addAction(donut_act)
         self._tray_donut_action = donut_act
@@ -326,7 +333,7 @@ class AppController(QObject):
     def _on_donut_visibility_changed(self, visible: bool) -> None:
         self.main_window.set_donut_visible(visible)
         if self._tray_donut_action is not None:
-            self._tray_donut_action.setText("Hide Donut" if visible else "Summon Donut")
+            self._tray_donut_action.setText("Hide SMOL" if visible else "Summon SMOL")
 
     def _show_main_window(self) -> None:
         if self.main_window.isMinimized():
@@ -348,14 +355,34 @@ class AppController(QObject):
         self._hover_release_grace.stop()
         if self.donut.state == DonutState.COMPRESSING:
             self.donut.raise_()
+            self._on_donut_visibility_changed(self.donut.isVisible())
             return
-        if self.donut.isVisible() and self.donut.state in (
-            DonutState.SUMMONED,
-            DonutState.HOVER_READY,
-        ):
+        if self.donut.isVisible() or self.donut.state != DonutState.IDLE:
             self.donut.hide_overlay()
         else:
             self.donut.summon(manual_pinned=True)
+
+    def _is_trigger_key_pressed(self) -> bool:
+        key = str(self.config.get("trigger_key", "ctrl"))
+        try:
+            if self.platform_hooks.is_key_pressed(key):
+                return True
+        except Exception:
+            pass
+        return self.key_listener.is_key_held
+
+    def _on_donut_position_changed(self, x: int, y: int) -> None:
+        updated = dict(self.config)
+        updated["donut_position"] = [int(x), int(y)]
+        self.config = self.config_store.save(updated)
+        self.main_window.update_config_summary(self.config)
+
+    def _reset_donut_position(self) -> None:
+        self.donut.reset_placed_position()
+        updated = dict(self.config)
+        updated["donut_position"] = None
+        self.config = self.config_store.save(updated)
+        self.main_window.update_config_summary(self.config)
 
     def open_onboarding(self) -> None:
         """Display the concise 4-step welcome guide."""
@@ -426,6 +453,7 @@ class AppController(QObject):
         self.pipeline.update_config(self.config)
         self.key_listener.set_target_key(str(self.config.get("trigger_key", "ctrl")))
         self.key_listener.set_dwell_ms(int(self.config.get("dwell_ms", DEFAULT_DWELL_MS)))
+        self.donut.set_trigger_key(str(self.config.get("trigger_key", "ctrl")))
         self._sync_donut_custom_target()
         self._apply_theme()
         self.main_window.update_config_summary(self.config)
