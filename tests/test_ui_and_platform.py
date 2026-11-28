@@ -20,7 +20,7 @@ from PyQt5.QtGui import (
     QKeyEvent,
     QMouseEvent,
 )
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QSystemTrayIcon, QWidget
 
 from smol.app_controller import AppController
 from smol.config.store import ConfigStore
@@ -931,6 +931,169 @@ class TestUIAndPlatform(unittest.TestCase):
         listener._sync_os_state()
         self.assertFalse(listener.is_key_held)
         listener.stop()
+
+    def test_tray_activation_toggles_main_window_visibility(self) -> None:
+        store = ConfigStore(self.root / "tray_toggle_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        self.assertFalse(controller.main_window.isVisible())
+
+        # Click tray when hidden -> shows and activates main window
+        controller._on_tray_activated(QSystemTrayIcon.Trigger)
+        self.app.processEvents()
+        self.assertTrue(controller.main_window.isVisible())
+        self.assertFalse(controller.main_window.isMinimized())
+        self.assertTrue(controller.main_window.isActiveWindow())
+
+        # Click tray again when visible & active -> hides main window to tray
+        controller._on_tray_activated(QSystemTrayIcon.Trigger)
+        self.app.processEvents()
+        self.assertFalse(controller.main_window.isVisible())
+
+        # Click tray when minimized -> restores main window
+        controller.main_window.showMinimized()
+        self.app.processEvents()
+        controller._on_tray_activated(QSystemTrayIcon.Trigger)
+        self.app.processEvents()
+        self.assertTrue(controller.main_window.isVisible())
+        self.assertFalse(controller.main_window.isMinimized())
+
+        # Click tray when visible but backgrounded (another window active) -> brings forward
+        other_win = QWidget()
+        other_win.show()
+        other_win.activateWindow()
+        self.app.processEvents()
+        self.assertFalse(controller.main_window.isActiveWindow())
+        controller._on_tray_activated(QSystemTrayIcon.Trigger)
+        self.app.processEvents()
+        self.assertTrue(controller.main_window.isVisible())
+        self.assertTrue(controller.main_window.isActiveWindow())
+        other_win.close()
+
+        # Single-instance activation always shows rather than toggling off
+        controller.activate_existing_instance()
+        self.app.processEvents()
+        self.assertTrue(controller.main_window.isVisible())
+
+        # Next tray click hides cleanly again
+        controller._on_tray_activated(QSystemTrayIcon.Trigger)
+        self.app.processEvents()
+        self.assertFalse(controller.main_window.isVisible())
+        controller.stop()
+
+    def test_double_click_drag_repositions_summoned_donut_and_preserves_drop(self) -> None:
+        sample = self.root / "dblclick_repositioned.jpg"
+        rng = random.Random(21)
+        im = Image.new("RGB", (600, 400))
+        draw = ImageDraw.Draw(im)
+        for _ in range(120):
+            x0, y0 = rng.randint(0, 520), rng.randint(0, 320)
+            draw.rectangle((x0, y0, x0 + 60, y0 + 60), fill=(rng.randint(0, 255), 140, 200))
+        im.save(str(sample), "JPEG", quality=92)
+
+        store = ConfigStore(self.root / "dblclick_reposition_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        # Summon via Summon SMOL button
+        controller.main_window.home_summon_btn.click()
+        self.assertTrue(controller.donut.isVisible())
+        start_pos = controller.donut.pos()
+
+        # Double-click + hold and drag on second click (without any trigger key held)
+        local_center = QPoint(controller.donut.width() // 2, controller.donut.height() // 2)
+        global_start = start_pos + local_center
+        global_mid = global_start + QPoint(50, 35)
+        global_end = global_start + QPoint(110, 80)
+
+        dbl_ev = QMouseEvent(
+            QEvent.MouseButtonDblClick,
+            local_center,
+            global_start,
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        controller.donut.mouseDoubleClickEvent(dbl_ev)
+        self.assertTrue(controller.donut.is_repositioning)
+
+        # Even if a synthetic/platform press follows double-click, drag remains active
+        press_ev = QMouseEvent(
+            QEvent.MouseButtonPress,
+            local_center,
+            global_start,
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        controller.donut.mousePressEvent(press_ev)
+        self.assertTrue(controller.donut.is_repositioning)
+
+        move_ev1 = QMouseEvent(
+            QEvent.MouseMove,
+            local_center,
+            global_mid,
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        controller.donut.mouseMoveEvent(move_ev1)
+
+        move_ev2 = QMouseEvent(
+            QEvent.MouseMove,
+            local_center,
+            global_end,
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        controller.donut.mouseMoveEvent(move_ev2)
+
+        release_ev = QMouseEvent(
+            QEvent.MouseButtonRelease,
+            local_center,
+            global_end,
+            Qt.LeftButton,
+            Qt.NoButton,
+            Qt.NoModifier,
+        )
+        controller.donut.mouseReleaseEvent(release_ev)
+        self.assertFalse(controller.donut.is_repositioning)
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+
+        placed = controller.donut.placed_position
+        self.assertIsNotNone(placed)
+        self.assertNotEqual((start_pos.x(), start_pos.y()), placed)
+        self.assertEqual(controller.config.get("donut_position"), [int(placed[0]), int(placed[1])])
+
+        # Subsequent file drag-and-drop onto radial option works cleanly at new position
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+        cx = controller.donut.width() / 2.0
+        cy = controller.donut.height() / 2.0
+        step = 360.0 / float(len(controller.donut.segments))
+        rad = math.radians((step / 2.0) - 90.0)
+        drop_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
+
+        controller.donut.dragEnterEvent(
+            QDragEnterEvent(drop_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
+        dropped_batches = []
+        controller.batch_completed.connect(lambda jobs: dropped_batches.append(jobs))
+        controller.donut.dropEvent(
+            QDropEvent(drop_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertEqual(controller.donut.state, DonutState.COMPRESSING)
+
+        loop = QEventLoop()
+        QTimer.singleShot(5000, loop.quit)
+        controller.batch_completed.connect(lambda _jobs: loop.quit())
+        loop.exec_()
+        self.assertEqual(len(dropped_batches), 1)
+        self.assertEqual(len(dropped_batches[0]), 1)
+        controller.stop()
 
 
 if __name__ == "__main__":

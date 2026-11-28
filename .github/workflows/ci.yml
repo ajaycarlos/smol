@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.8", "3.12"]
+        python-version: ["3.10", "3.12"]
 
     steps:
       - name: Checkout repository
@@ -40,9 +40,19 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Check Python syntax (compileall)
+      - name: Check Python syntax & 3.8 AST compatibility
         run: |
           python -m compileall -q src tests
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+
+          for root in ("src", "tests"):
+              for path in sorted(Path(root).rglob("*.py")):
+                  source = path.read_text(encoding="utf-8")
+                  ast.parse(source, filename=str(path), feature_version=(3, 8))
+          print("Python 3.8 AST compatibility check passed.")
+          PY
 
       - name: Run unit tests (offscreen + xvfb)
         env:

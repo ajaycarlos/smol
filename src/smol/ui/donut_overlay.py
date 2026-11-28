@@ -927,21 +927,39 @@ class DonutOverlay(QWidget):
                 self.update()
         super().mouseMoveEvent(event)
 
+    def _begin_reposition(self, event) -> None:
+        self._repositioning = True
+        self._reposition_drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+        self._manual_pinned = True
+        self._status_title = "Move"
+        self._status_subtitle = "Release to place"
+        self.setCursor(Qt.ClosedHandCursor)
+        self.update()
+        event.accept()
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if (
+            event.button() == Qt.LeftButton
+            and not self._drag_active
+            and self._state in (DonutState.SUMMONED, DonutState.HOVER_READY)
+        ):
+            self._begin_reposition(event)
+            return
+        super().mouseDoubleClickEvent(event)
+
     def mousePressEvent(self, event) -> None:
+        if self._repositioning and event.button() == Qt.LeftButton:
+            self._reposition_drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+            event.accept()
+            return
+
         if (
             event.button() == Qt.LeftButton
             and not self._drag_active
             and self._state in (DonutState.SUMMONED, DonutState.HOVER_READY)
             and self._is_trigger_key_held(event)
         ):
-            self._repositioning = True
-            self._reposition_drag_offset = event.globalPos() - self.frameGeometry().topLeft()
-            self._manual_pinned = True
-            self._status_title = "Move"
-            self._status_subtitle = "Release to place"
-            self.setCursor(Qt.ClosedHandCursor)
-            self.update()
-            event.accept()
+            self._begin_reposition(event)
             return
 
         if (

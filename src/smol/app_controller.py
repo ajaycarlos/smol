@@ -313,7 +313,18 @@ class AppController(QObject):
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.toggle_main_window()
+
+    def toggle_main_window(self) -> None:
+        """Toggle main window visibility: raise if hidden/minimized/backgrounded, hide if active."""
+        if (
+            not self.main_window.isVisible()
+            or self.main_window.isMinimized()
+            or not self.main_window.isActiveWindow()
+        ):
             self._show_main_window()
+        else:
+            self.main_window.hide()
 
     def _on_main_window_minimized_to_tray(self) -> None:
         if (
