@@ -297,7 +297,7 @@ class MainWindow(QMainWindow):
         flow_layout.addWidget(flow_head)
 
         steps_text = QLabel(
-            "1. Hold Trigger Key + Drag a JPG, PNG, WEBP, or PDF — the donut always spawns at your cursor.\n"
+            "1. Hold Trigger Key + Drag a JPG, PNG, WEBP, or PDF — the donut spawns anchored at your cursor.\n"
             "2. Drop onto a radial size petal (50 KB – 1 MB, Smallest, or Custom), or center to cancel.\n"
             "3. Or click Summon SMOL to pin it across multiple drags; drag the donut for quick actions or to move."
         )
@@ -478,7 +478,7 @@ class MainWindow(QMainWindow):
         form.addRow("", self.notifications_chk)
 
         pos_row = QHBoxLayout()
-        self.placed_pos_lbl = QLabel("Following cursor")
+        self.placed_pos_lbl = QLabel("Spawns at cursor")
         self.placed_pos_lbl.setObjectName("SubtitleLabel")
         pos_row.addWidget(self.placed_pos_lbl, 1)
         reset_btn = QPushButton("Reset Position")
@@ -640,7 +640,7 @@ class MainWindow(QMainWindow):
             pos_text = f"Pinned at ({pos[0]}, {pos[1]})"
             self.reset_pos_btn.setEnabled(True)
         else:
-            pos_text = "Following cursor"
+            pos_text = "Spawns at cursor"
             self.reset_pos_btn.setEnabled(False)
 
         donut_pct = int(round(float(config.get("donut_scale", DEFAULT_DONUT_SCALE)) * 100))

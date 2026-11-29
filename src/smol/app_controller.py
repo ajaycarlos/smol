@@ -500,9 +500,13 @@ class AppController(QObject):
         self._hover_release_grace.stop()
         if self.donut.state == DonutState.COMPRESSING:
             return
-        if self.donut.isVisible() and not self.donut._dismissing and self.donut.is_manual_pinned:
-            self.donut.raise_()
-            return
+        if self.donut.isVisible() and not self.donut._dismissing:
+            if self.donut.is_manual_pinned or self.donut.state in (
+                DonutState.SUMMONED,
+                DonutState.HOVER_READY,
+            ):
+                self.donut.raise_()
+                return
         self.donut.summon(manual_pinned=False)
 
     def _on_custom_prompt_started(self) -> None:

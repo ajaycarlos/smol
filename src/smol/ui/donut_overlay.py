@@ -1,9 +1,11 @@
-"""Floating cursor-following donut overlay widget with animated radial size ring.
+"""Floating donut overlay widget with animated radial size ring.
 
 Renders a frameless, translucent, always-on-top custom QPainter ring target
-that smoothly tracks the pointer, masks out transparent space so surrounding
-desktop items remain clickable, adapts its radial wing layout intelligently near
-screen edges/walls, and animates smoothly on appear, expand, hover, and dismiss.
+that spawns anchored at the instant cursor position on trigger-key + drag
+(or at a pinned spot when summoned manually), masks out transparent space so
+surrounding desktop items remain clickable, adapts its radial wing layout
+intelligently near screen edges/walls, and animates smoothly on appear,
+expand, hover, and dismiss.
 """
 
 from dataclasses import dataclass
@@ -283,7 +285,7 @@ class DonutOverlay(QWidget):
     visibility_changed = pyqtSignal(bool)
 
     _CANVAS_SIZE = 440
-    _FRAME_MS = 16  # ~60fps animation & tracking tick
+    _FRAME_MS = 16  # ~60fps animation & drag-reposition tick
     _CORE_RADIUS = 42.0
     _CORE_THICKNESS = 13.0
     _CORE_MASK_RADIUS = 56.0
@@ -359,7 +361,6 @@ class DonutOverlay(QWidget):
         self._last_left_release_time: Optional[float] = None
         self._last_left_press_pos: Optional[QPoint] = None
         self._last_left_release_pos: Optional[QPoint] = None
-        self._locked_during_hover = False
         self._last_mask_signature: Optional[Tuple[object, ...]] = None
         self._simulated_rooms: Optional[Tuple[float, float, float, float]] = None
 
@@ -647,7 +648,7 @@ class DonutOverlay(QWidget):
             self.update()
 
     def reset_placed_position(self) -> None:
-        """Clear any user-placed position so the donut follows the cursor again."""
+        """Clear any user-placed position so the donut spawns at the cursor again."""
         self._placed_pos = None
         self._placed_core_offset = (0.0, 0.0)
         self._core_offset_x = 0.0
@@ -863,7 +864,6 @@ class DonutOverlay(QWidget):
         """Return a GUI-summoned donut cleanly to ready state after outcome or cancel."""
         self._hide_timer.stop()
         self._drag_active = False
-        self._locked_during_hover = False
         self._hover_count = 0
         self._progress = 0.0
         self._awaiting_custom_input = False
@@ -911,7 +911,7 @@ class DonutOverlay(QWidget):
             self.hide_overlay()
 
     def summon(self, manual_pinned: bool = False) -> None:
-        """Show the donut near the cursor (or placed spot when pinned) and begin tracking."""
+        """Show the donut anchored at the cursor (or placed spot when pinned)."""
         if self._state == DonutState.COMPRESSING:
             self.raise_()
             return
@@ -922,7 +922,6 @@ class DonutOverlay(QWidget):
         self._manual_pinned = manual_pinned
         self._drag_active = False
         self._awaiting_custom_input = False
-        self._locked_during_hover = False
         self._hover_count = 0
         self._progress = 0.0
         self._hovered_segment_index = None
@@ -944,9 +943,9 @@ class DonutOverlay(QWidget):
         self._status_title = "SMOL"
         self._status_subtitle = "Drop file"
         self._scale_target = 1.0
-        # Trigger-key summon (manual_pinned=False) ALWAYS spawns at the current cursor
-        # position, even if a parked position was saved from an earlier GUI summon or
-        # if an outcome badge was still visible.
+        # Trigger-key summon (manual_pinned=False) ALWAYS spawns at the exact instant
+        # cursor position and stays anchored there (never chasing the cursor), even if
+        # a parked position was saved from an earlier GUI summon or an outcome badge was visible.
         if not was_visible or not manual_pinned:
             if not was_visible:
                 self._scale_current = 0.72
@@ -992,7 +991,6 @@ class DonutOverlay(QWidget):
         self._hide_timer.stop()
         self._drag_active = False
         self._awaiting_custom_input = False
-        self._locked_during_hover = True
         self._hovered_segment_index = None
         self._hovered_branch_index = None
         self._hovered_action_index = None
@@ -1051,7 +1049,6 @@ class DonutOverlay(QWidget):
         self._state = state
         self._drag_active = False
         self._awaiting_custom_input = False
-        self._locked_during_hover = True
         self._hovered_segment_index = None
         self._hovered_branch_index = None
         self._hovered_action_index = None
@@ -1120,7 +1117,6 @@ class DonutOverlay(QWidget):
         self._drag_active = False
         self._clear_core_drag_state()
         self._clear_reposition_state()
-        self._locked_during_hover = False
         self._hover_count = 0
         self._progress = 0.0
         self._radial_progress = 0.0
@@ -2304,7 +2300,6 @@ class DonutOverlay(QWidget):
             self._action_anim.stop()
             self._action_progress = 0.0
             self._drag_active = True
-            self._locked_during_hover = True
             self._hover_count = len(paths)
             self._state = DonutState.HOVER_READY
             self._scale_target = 1.08
@@ -2331,7 +2326,6 @@ class DonutOverlay(QWidget):
 
     def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
         self._drag_active = False
-        self._locked_during_hover = False
         self._center_cancel_hovered = False
         self._center_cancel_weight = 0.0
         self.collapse_radial_ring()
@@ -2440,20 +2434,13 @@ class DonutOverlay(QWidget):
         half = self.width() / 2.0
         return self._clamp_window_origin(cx - half, cy - half)
 
-    def _snap_to_cursor(self, initial: bool = False) -> None:
+    def _snap_to_cursor(self, initial: bool = True) -> None:
+        """Anchor the donut once at the exact instant cursor point (clamped to screen)."""
         tx, ty = self._target_window_origin()
-        if initial or self._pos_x is None or self._pos_y is None:
-            self._pos_x = tx
-            self._pos_y = ty
-            self._core_offset_x = 0.0
-            self._core_offset_y = 0.0
-        else:
-            # Keep the summoned window steady inside the core hit zone so OS Xdnd / OLE
-            # drop target detection triggers immediately on pointer movement.
-            if math.hypot(tx - self._pos_x, ty - self._pos_y) <= (28.0 * self._size_scale):
-                return
-            self._pos_x += (tx - self._pos_x) * 0.45
-            self._pos_y += (ty - self._pos_y) * 0.45
+        self._pos_x = tx
+        self._pos_y = ty
+        self._core_offset_x = 0.0
+        self._core_offset_y = 0.0
         self.move(int(round(self._pos_x)), int(round(self._pos_y)))
 
     def _on_tick(self) -> None:
@@ -2517,14 +2504,6 @@ class DonutOverlay(QWidget):
             elif self._core_drag_mouse_confirmed_down:
                 cx, cy = self._query_cursor()
                 self._finish_core_drag(QPoint(cx, cy))
-        elif (
-            self._state == DonutState.SUMMONED
-            and not self._locked_during_hover
-            and not self._manual_pinned
-            and not self._awaiting_custom_input
-            and not self._dismissing
-        ):
-            self._snap_to_cursor(initial=False)
 
         self.update()
 

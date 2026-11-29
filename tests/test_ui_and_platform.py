@@ -1553,10 +1553,11 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual((controller.donut.x() + half, controller.donut.y() + half), (320, 260))
         self.assertNotEqual((controller.donut.x(), controller.donut.y()), parked_origin)
 
-        # Cursor tracking continues smoothly during trigger-key mode even when a parked GUI pos exists
+        # Trigger-key donut MUST stay anchored at its initial spawn spot while trigger key is held
         cursor_state["pos"] = (480, 350)
-        controller.donut._on_tick()
-        self.assertNotEqual((controller.donut.x() + half, controller.donut.y() + half), (320, 260))
+        for _ in range(5):
+            controller.donut._on_tick()
+        self.assertEqual((controller.donut.x() + half, controller.donut.y() + half), (320, 260))
 
         # Even if an outcome badge was still visible at an old spot, new trigger-key summon moves to cursor
         controller.donut.show_outcome(DonutState.SUCCESS, "-40%", "20 KB saved", auto_hide_ms=0)
@@ -1570,6 +1571,140 @@ class TestUIAndPlatform(unittest.TestCase):
         controller.main_window.donut_btn.click()
         self.assertTrue(controller.donut.is_manual_pinned)
         self.assertEqual((controller.donut.x(), controller.donut.y()), parked_origin)
+        controller.stop()
+
+    def test_trigger_key_drag_stays_anchored_and_supports_release_or_drop(self) -> None:
+        from smol.platform.base import PlatformCapabilities, PlatformHooksBase
+
+        sample = self.root / "anchored_drop.jpg"
+        rng = random.Random(55)
+        im = Image.new("RGB", (900, 600))
+        draw = ImageDraw.Draw(im)
+        for _ in range(260):
+            x0, y0 = rng.randint(0, 800), rng.randint(0, 500)
+            draw.rectangle((x0, y0, x0 + 80, y0 + 80), fill=(rng.randint(0, 255), 95, 185))
+        im.save(str(sample), "JPEG", quality=96)
+
+        input_state = {"pos": (310, 250), "mouse": False, "key": False}
+
+        class _AnchoredHooks(PlatformHooksBase):
+            def get_cursor_position(self):
+                return input_state["pos"]
+
+            def is_left_mouse_pressed(self) -> bool:
+                return input_state["mouse"]
+
+            def is_key_pressed(self, key_token: str):
+                return input_state["key"]
+
+            def is_wayland(self) -> bool:
+                return False
+
+            def get_capabilities(self) -> PlatformCapabilities:
+                return PlatformCapabilities(
+                    platform_name="Linux (Test)",
+                    is_wayland=False,
+                    global_hooks_supported=False,
+                    transparency_supported=True,
+                )
+
+        store = ConfigStore(self.root / "anchored_cfg.json")
+        controller = AppController(self.app, config_store=store, platform_hooks=_AnchoredHooks())
+        controller.start(show_window=False)
+        controller.key_listener.set_dwell_ms(20)
+        half = controller.donut.width() // 2
+
+        # 1) Trigger key + drag summons donut at exact instant cursor spot and keeps it stationary
+        input_state["pos"] = (310, 250)
+        input_state["mouse"] = True
+        input_state["key"] = True
+        controller.key_listener.set_mouse_pressed(True, pos=(310, 250), require_move=False)
+        controller.key_listener._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.07)
+        self.app.processEvents()
+
+        self.assertTrue(controller.key_listener.is_holding)
+        self.assertTrue(controller.donut.isVisible())
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        initial_origin = (controller.donut.x(), controller.donut.y())
+        self.assertEqual((initial_origin[0] + half, initial_origin[1] + half), (310, 250))
+
+        # Moving cursor far away while holding Ctrl + mouse MUST NOT move or chase cursor
+        input_state["pos"] = (560, 410)
+        for _ in range(10):
+            controller.donut._on_tick()
+            self.app.processEvents()
+        self.assertEqual((controller.donut.x(), controller.donut.y()), initial_origin)
+
+        # Duplicate hold signal while already SUMMONED keeps donut anchored
+        controller._on_hold_started()
+        self.assertEqual((controller.donut.x(), controller.donut.y()), initial_origin)
+
+        # Hovering onto donut and leaving while Ctrl stays held also leaves donut anchored
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+        cx, cy = controller.donut._core_center()
+        step = 360.0 / float(len(controller.donut.segments))
+        rad = math.radians((step / 2.0) - 90.0)
+        petal_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
+
+        controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
+        controller.donut.dragLeaveEvent(QDragLeaveEvent())
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+
+        input_state["pos"] = (620, 460)
+        for _ in range(6):
+            controller.donut._on_tick()
+        self.assertEqual((controller.donut.x(), controller.donut.y()), initial_origin)
+
+        # Releasing trigger key before dropping dismisses the anchored donut cleanly
+        input_state["key"] = False
+        controller.key_listener._handle_release(_FakeKey("ctrl_l"))
+        self.app.processEvents()
+        loop_hide = QEventLoop()
+        QTimer.singleShot(260, loop_hide.quit)
+        loop_hide.exec_()
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+        self.assertFalse(controller.donut.isVisible())
+        input_state["mouse"] = False
+        controller.key_listener.set_mouse_pressed(False)
+
+        # 2) New trigger key + drag spawns at new instant cursor, stays anchored, and accepts drop
+        input_state["pos"] = (355, 290)
+        input_state["mouse"] = True
+        input_state["key"] = True
+        controller.key_listener.set_mouse_pressed(True, pos=(355, 290), require_move=False)
+        controller.key_listener._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.07)
+        self.app.processEvents()
+
+        second_origin = (controller.donut.x(), controller.donut.y())
+        self.assertEqual((second_origin[0] + half, second_origin[1] + half), (355, 290))
+
+        input_state["pos"] = (510, 390)
+        for _ in range(6):
+            controller.donut._on_tick()
+        self.assertEqual((controller.donut.x(), controller.donut.y()), second_origin)
+
+        controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        loop_drop = QEventLoop()
+        jobs = []
+        controller.batch_completed.connect(lambda j: (jobs.extend(j), loop_drop.quit()))
+        controller.donut.dropEvent(QDropEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        input_state["mouse"] = False
+        input_state["key"] = False
+        controller.key_listener.set_mouse_pressed(False)
+        controller.key_listener._handle_release(_FakeKey("ctrl_l"))
+
+        self.assertEqual(controller.donut.state, DonutState.COMPRESSING)
+        self.assertEqual((controller.donut.x(), controller.donut.y()), second_origin)
+
+        QTimer.singleShot(5000, loop_drop.quit)
+        loop_drop.exec_()
+        self.assertEqual(len(jobs), 1)
+        self.assertLessEqual(jobs[0].compressed_size, 50 * 1000)
+        self.assertEqual((controller.donut.x(), controller.donut.y()), second_origin)
         controller.stop()
 
     def test_forgiving_two_click_drag_timing_and_movement_buffer(self) -> None:
