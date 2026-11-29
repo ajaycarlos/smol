@@ -2,9 +2,10 @@
 
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QRectF, Qt
+from PyQt5.QtGui import QColor, QPainter, QPen
 from PyQt5.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -19,18 +20,26 @@ from PyQt5.QtWidgets import (
     QLineEdit,
     QPushButton,
     QRadioButton,
+    QSlider,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
-from smol.config.defaults import DEFAULT_DWELL_MS, TARGET_PRESETS
+from smol.config.defaults import (
+    DEFAULT_DONUT_SCALE,
+    DEFAULT_DWELL_MS,
+    MAX_DONUT_SCALE,
+    MIN_DONUT_SCALE,
+    TARGET_PRESETS,
+)
 from smol.config.store import (
     compute_target_bytes,
     format_trigger_key_label,
     normalize_trigger_key,
 )
+from smol.ui.donut_overlay import DonutOverlay, DonutState
 from smol.utils.binary_resolver import get_ghostscript_info
 
 
@@ -191,6 +200,177 @@ class _MediaSettingsTab(QWidget):
         return result
 
 
+class DonutPreviewCanvas(QWidget):
+    """Live QPainter preview of SMOL's donut in folded or expanded-wings state."""
+
+    def __init__(
+        self,
+        expanded: bool = False,
+        size_scale: float = DEFAULT_DONUT_SCALE,
+        placement: str = "center",
+        wing_kind: str = "size",
+        custom_target: Optional[Dict[str, Any]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._expanded = bool(expanded)
+        self._size_scale = float(size_scale)
+        self._placement = placement if placement in ("center", "edge", "corner") else "center"
+        self._wing_kind = wing_kind if wing_kind in ("size", "actions") else "size"
+        self._renderer = DonutOverlay(size_scale=self._size_scale)
+        if custom_target:
+            self._renderer.set_custom_target(
+                custom_target.get("target_bytes"),
+                value=custom_target.get("value"),
+                unit=custom_target.get("unit"),
+                configured=bool(custom_target.get("configured", False)),
+            )
+        if self._expanded:
+            self.setMinimumSize(290, 245)
+        else:
+            self.setMinimumSize(185, 245)
+
+    @property
+    def size_scale(self) -> float:
+        return self._size_scale
+
+    @property
+    def placement(self) -> str:
+        return self._placement
+
+    @property
+    def wing_kind(self) -> str:
+        return self._wing_kind
+
+    def set_size_scale(self, scale: float) -> None:
+        clamped = max(MIN_DONUT_SCALE, min(MAX_DONUT_SCALE, float(scale)))
+        if abs(clamped - self._size_scale) < 1e-4:
+            return
+        self._size_scale = clamped
+        self._renderer.set_size_scale(clamped)
+        self.update()
+
+    def set_placement(self, placement: str) -> None:
+        if placement not in ("center", "edge", "corner") or placement == self._placement:
+            return
+        self._placement = placement
+        self.update()
+
+    def set_wing_kind(self, wing_kind: str) -> None:
+        if wing_kind not in ("size", "actions") or wing_kind == self._wing_kind:
+            return
+        self._wing_kind = wing_kind
+        self.update()
+
+    def _configure_renderer(self) -> Tuple[float, float, float]:
+        """Configure the offscreen DonutOverlay renderer and return (cx_w, cy_w, zoom)."""
+        w = max(120.0, float(self.width()))
+        h = max(120.0, float(self.height()))
+        r = self._renderer
+        r._size_scale = self._size_scale
+        r._scale_current = 1.0
+        r._phase = 0.0
+        r._branch_open = False
+        r._branch_progress = 0.0
+
+        if not self._expanded:
+            r._state = DonutState.SUMMONED
+            r._drag_active = False
+            r._action_drag_active = False
+            r._radial_progress = 0.0
+            r._action_progress = 0.0
+            r._status_title = "SMOL"
+            r._status_subtitle = "Drop file"
+            r._simulated_rooms = None
+            return w / 2.0, h / 2.0, 1.0
+
+        zoom = 0.72
+        pad = 8.0
+        edge_offset = max(r._core_mask_radius_px() * zoom + 10.0, r._core_edge_margin_px() * zoom)
+        if self._placement == "edge":
+            cx_w = edge_offset
+            cy_w = h / 2.0
+            rooms = (
+                max(20.0, (cx_w - pad) / zoom),
+                max(20.0, (w - cx_w - pad) / zoom),
+                max(20.0, (cy_w - pad) / zoom),
+                max(20.0, (h - cy_w - pad) / zoom),
+            )
+        elif self._placement == "corner":
+            cx_w = edge_offset
+            cy_w = edge_offset
+            rooms = (
+                max(20.0, (cx_w - pad) / zoom),
+                max(20.0, (w - cx_w - pad) / zoom),
+                max(20.0, (cy_w - pad) / zoom),
+                max(20.0, (h - cy_w - pad) / zoom),
+            )
+        else:
+            cx_w = w / 2.0
+            cy_w = h / 2.0
+            rooms = (1000.0, 1000.0, 1000.0, 1000.0)
+
+        r._simulated_rooms = rooms
+        if self._wing_kind == "actions":
+            r._state = DonutState.SUMMONED
+            r._drag_active = False
+            r._action_drag_active = True
+            r._radial_progress = 0.0
+            r._action_progress = 1.0
+            r._hovered_action_index = None
+            r._action_hover_weights = [0.0] * len(r._action_wings)
+            r._status_title = "Actions"
+            r._status_subtitle = "Drag past to move"
+        else:
+            r._state = DonutState.HOVER_READY
+            r._drag_active = True
+            r._action_drag_active = False
+            r._radial_progress = 1.0
+            r._action_progress = 0.0
+            r._hovered_segment_index = None
+            r._segment_hover_weights = [0.0] * len(r._segments)
+            r._status_title = "SMOL"
+            r._status_subtitle = "Drop file"
+        return cx_w, cy_w, zoom
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+
+        w = float(self.width())
+        h = float(self.height())
+        box = QRectF(1.0, 1.0, max(10.0, w - 2.0), max(10.0, h - 2.0))
+
+        # Desktop-like preview surface
+        painter.setPen(QPen(QColor(56, 62, 86, 180), 1.0))
+        painter.setBrush(QColor(16, 18, 26))
+        painter.drawRoundedRect(box, 10.0, 10.0)
+
+        # Subtle dot grid so scale changes feel grounded
+        painter.setPen(QPen(QColor(148, 163, 184, 24), 1.0))
+        step = 22
+        for gx in range(18, int(w) - 10, step):
+            for gy in range(18, int(h) - 10, step):
+                painter.drawPoint(gx, gy)
+
+        # Highlight simulated screen edge/corner walls when demonstrating sponge adaptation
+        if self._expanded and self._placement in ("edge", "corner"):
+            wall_pen = QPen(QColor(56, 189, 248, 170), 2.5, Qt.DashLine, Qt.RoundCap)
+            painter.setPen(wall_pen)
+            painter.drawLine(3, 8, 3, int(h) - 8)
+            if self._placement == "corner":
+                painter.drawLine(8, 3, int(w) - 8, 3)
+
+        cx_w, cy_w, zoom = self._configure_renderer()
+        painter.save()
+        painter.setClipRect(box.adjusted(2.0, 2.0, -2.0, -2.0))
+        painter.translate(cx_w, cy_w)
+        painter.scale(zoom, zoom)
+        self._renderer.render_overlay_contents(painter, 0.0, 0.0, include_hit_backing=False)
+        painter.restore()
+
+
 class PreferencesView(QDialog):
     """Preferences configuration window."""
 
@@ -198,7 +378,7 @@ class PreferencesView(QDialog):
         super().__init__(parent)
         self._config = deepcopy(config)
         self.setWindowTitle("SMOL Preferences")
-        self.setMinimumSize(540, 440)
+        self.setMinimumSize(620, 520)
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -209,10 +389,12 @@ class PreferencesView(QDialog):
         tabs = QTabWidget()
         self.image_tab = _MediaSettingsTab(self._config.get("image", {}), is_image=True)
         self.pdf_tab = _MediaSettingsTab(self._config.get("pdf", {}), is_image=False)
+        self.donut_tab = self._build_donut_tab()
         self.general_tab = self._build_general_tab()
 
         tabs.addTab(self.image_tab, "Images")
         tabs.addTab(self.pdf_tab, "PDFs")
+        tabs.addTab(self.donut_tab, "Donut & Preview")
         tabs.addTab(self.general_tab, "General & Hotkey")
         root.addWidget(tabs)
 
@@ -226,6 +408,165 @@ class PreferencesView(QDialog):
         footer.addWidget(cancel_btn)
         footer.addWidget(save_btn)
         root.addLayout(footer)
+
+    def _build_donut_tab(self) -> QWidget:
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(12)
+
+        # Size adjustment card
+        size_hdr = QLabel("DONUT SIZE")
+        size_hdr.setObjectName("SectionHeading")
+        layout.addWidget(size_hdr)
+
+        slider_row = QHBoxLayout()
+        slider_row.setSpacing(10)
+
+        min_pct = int(round(MIN_DONUT_SCALE * 100))
+        max_pct = int(round(MAX_DONUT_SCALE * 100))
+        cur_scale = float(self._config.get("donut_scale", DEFAULT_DONUT_SCALE))
+        cur_pct = max(min_pct, min(max_pct, int(round(cur_scale * 100))))
+
+        self.donut_size_slider = QSlider(Qt.Horizontal)
+        self.donut_size_slider.setRange(min_pct, max_pct)
+        self.donut_size_slider.setSingleStep(5)
+        self.donut_size_slider.setPageStep(10)
+        self.donut_size_slider.setTickPosition(QSlider.TicksBelow)
+        self.donut_size_slider.setTickInterval(10)
+        self.donut_size_slider.setValue(cur_pct)
+        slider_row.addWidget(self.donut_size_slider, 1)
+
+        self.donut_size_label = QLabel("")
+        self.donut_size_label.setMinimumWidth(110)
+        self.donut_size_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.donut_size_label.setStyleSheet("font-weight: 600;")
+        slider_row.addWidget(self.donut_size_label)
+
+        reset_size_btn = QPushButton("Reset")
+        reset_size_btn.clicked.connect(lambda: self.donut_size_slider.setValue(100))
+        slider_row.addWidget(reset_size_btn)
+        layout.addLayout(slider_row)
+
+        # Quick size chips
+        size_chips_row = QHBoxLayout()
+        size_chips_row.setSpacing(6)
+        self._size_preset_buttons: Dict[int, QPushButton] = {}
+        for chip_label, chip_pct in (("Compact (80%)", 80), ("Default (100%)", 100), ("Large (125%)", 125), ("XL (145%)", 145)):
+            btn = QPushButton(chip_label)
+            btn.setObjectName("ChipButton")
+            btn.setCheckable(True)
+            btn.clicked.connect(lambda _checked=False, p=chip_pct: self.donut_size_slider.setValue(p))
+            self._size_preset_buttons[chip_pct] = btn
+            size_chips_row.addWidget(btn)
+        size_chips_row.addStretch(1)
+        layout.addLayout(size_chips_row)
+
+        # Preview controls row (sponge/edge adaptation + wing type)
+        preview_ctrl_row = QHBoxLayout()
+        preview_ctrl_row.setSpacing(8)
+
+        adapt_lbl = QLabel("SPONGE / EDGE:")
+        adapt_lbl.setObjectName("SectionHeading")
+        preview_ctrl_row.addWidget(adapt_lbl)
+
+        self._preview_place_group = QButtonGroup(self)
+        self._preview_place_buttons: Dict[str, QPushButton] = {}
+        for p_label, p_key in (("Center", "center"), ("Screen Edge", "edge"), ("Corner", "corner")):
+            btn = QPushButton(p_label)
+            btn.setObjectName("ChipButton")
+            btn.setCheckable(True)
+            btn.setChecked(p_key == "center")
+            btn.clicked.connect(lambda _checked=False, k=p_key: self._set_preview_placement(k))
+            self._preview_place_group.addButton(btn)
+            self._preview_place_buttons[p_key] = btn
+            preview_ctrl_row.addWidget(btn)
+
+        preview_ctrl_row.addStretch(1)
+
+        self._preview_wing_group = QButtonGroup(self)
+        self._preview_wing_buttons: Dict[str, QPushButton] = {}
+        for w_label, w_key in (("Size Wings", "size"), ("Action Wings", "actions")):
+            btn = QPushButton(w_label)
+            btn.setObjectName("ChipButton")
+            btn.setCheckable(True)
+            btn.setChecked(w_key == "size")
+            btn.clicked.connect(lambda _checked=False, k=w_key: self._set_preview_wing_kind(k))
+            self._preview_wing_group.addButton(btn)
+            self._preview_wing_buttons[w_key] = btn
+            preview_ctrl_row.addWidget(btn)
+
+        layout.addLayout(preview_ctrl_row)
+
+        # Live dual preview panels
+        previews_row = QHBoxLayout()
+        previews_row.setSpacing(12)
+
+        folded_col = QVBoxLayout()
+        folded_col.setSpacing(4)
+        folded_hdr = QLabel("FOLDED (1:1 SCALE)")
+        folded_hdr.setObjectName("SectionHeading")
+        folded_col.addWidget(folded_hdr)
+        self.folded_preview = DonutPreviewCanvas(
+            expanded=False,
+            size_scale=cur_pct / 100.0,
+            custom_target=self._config.get("custom_target"),
+        )
+        folded_col.addWidget(self.folded_preview, 1)
+        previews_row.addLayout(folded_col, 2)
+
+        expanded_col = QVBoxLayout()
+        expanded_col.setSpacing(4)
+        expanded_hdr = QLabel("EXPANDED WINGS & SPONGE ADAPTATION")
+        expanded_hdr.setObjectName("SectionHeading")
+        expanded_col.addWidget(expanded_hdr)
+        self.expanded_preview = DonutPreviewCanvas(
+            expanded=True,
+            size_scale=cur_pct / 100.0,
+            placement="center",
+            wing_kind="size",
+            custom_target=self._config.get("custom_target"),
+        )
+        expanded_col.addWidget(self.expanded_preview, 1)
+        previews_row.addLayout(expanded_col, 3)
+
+        layout.addLayout(previews_row, 1)
+
+        tip = QLabel(
+            "Tip: Drag the donut itself to open icon-only Action Wings (Settings, Hide, Quit) "
+            "— or keep dragging past them to reposition."
+        )
+        tip.setObjectName("SubtitleLabel")
+        tip.setWordWrap(True)
+        layout.addWidget(tip)
+
+        self.donut_size_slider.valueChanged.connect(self._on_donut_size_changed)
+        self._on_donut_size_changed(cur_pct)
+        return widget
+
+    def _on_donut_size_changed(self, pct: int) -> None:
+        scale = round(float(pct) / 100.0, 2)
+        if pct == 100:
+            desc = "Default"
+        elif pct < 90:
+            desc = "Compact"
+        elif pct > 120:
+            desc = "Large"
+        else:
+            desc = "Custom"
+        self.donut_size_label.setText(f"{pct}% ({desc})")
+        for chip_pct, btn in self._size_preset_buttons.items():
+            btn.blockSignals(True)
+            btn.setChecked(chip_pct == pct)
+            btn.blockSignals(False)
+        self.folded_preview.set_size_scale(scale)
+        self.expanded_preview.set_size_scale(scale)
+
+    def _set_preview_placement(self, placement: str) -> None:
+        self.expanded_preview.set_placement(placement)
+
+    def _set_preview_wing_kind(self, wing_kind: str) -> None:
+        self.expanded_preview.set_wing_kind(wing_kind)
 
     def _build_general_tab(self) -> QWidget:
         widget = QWidget()
@@ -418,6 +759,7 @@ class PreferencesView(QDialog):
             cfg["trigger_key"] = normalize_trigger_key(str(selected_key))
         cfg.pop("activation_key", None)
         cfg["dwell_ms"] = int(self.dwell_spin.value())
+        cfg["donut_scale"] = round(float(self.donut_size_slider.value()) / 100.0, 2)
         cfg["theme"] = self.theme_combo.currentData()
         cfg["output_suffix"] = self.suffix_edit.text().strip() or "_smol"
         cfg["output_directory"] = self.output_dir_edit.text().strip()

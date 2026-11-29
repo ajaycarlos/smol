@@ -1502,6 +1502,399 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertLessEqual(custom_jobs[0].compressed_size, 85 * 1000)
         controller.stop()
 
+    def test_trigger_key_drag_always_spawns_at_current_cursor_after_gui_summon_and_hide(self) -> None:
+        from smol.platform.base import PlatformCapabilities, PlatformHooksBase
+
+        cursor_state = {"pos": (520, 360)}
+
+        class _CursorHooks(PlatformHooksBase):
+            def get_cursor_position(self):
+                return cursor_state["pos"]
+
+            def is_left_mouse_pressed(self) -> bool:
+                return False
+
+            def is_key_pressed(self, key_token: str):
+                return False
+
+            def is_wayland(self) -> bool:
+                return False
+
+            def get_capabilities(self) -> PlatformCapabilities:
+                return PlatformCapabilities(
+                    platform_name="Linux (Test)",
+                    is_wayland=False,
+                    global_hooks_supported=False,
+                    transparency_supported=True,
+                )
+
+        store = ConfigStore(self.root / "cursor_spawn_cfg.json")
+        controller = AppController(self.app, config_store=store, platform_hooks=_CursorHooks())
+        controller.start(show_window=False)
+
+        # Summon from GUI, park donut at a custom position, then hide via GUI
+        controller.main_window.donut_btn.click()
+        self.assertTrue(controller.donut.isVisible())
+        half = controller.donut.width() // 2
+        parked_cx, parked_cy = 520, 370
+        controller.donut.set_placed_position(parked_cx - half, parked_cy - half)
+        controller._on_donut_position_changed(parked_cx - half, parked_cy - half)
+        parked_origin = (controller.donut.x(), controller.donut.y())
+        self.assertEqual(parked_origin, (parked_cx - half, parked_cy - half))
+
+        controller.main_window.donut_btn.click()
+        self.assertFalse(controller.donut.isVisible())
+
+        # Subsequent trigger key + drag MUST spawn at current cursor, NOT parked position
+        cursor_state["pos"] = (320, 260)
+        controller._on_hold_started()
+        self.assertTrue(controller.donut.isVisible())
+        self.assertFalse(controller.donut.is_manual_pinned)
+        self.assertEqual((controller.donut.x() + half, controller.donut.y() + half), (320, 260))
+        self.assertNotEqual((controller.donut.x(), controller.donut.y()), parked_origin)
+
+        # Cursor tracking continues smoothly during trigger-key mode even when a parked GUI pos exists
+        cursor_state["pos"] = (480, 350)
+        controller.donut._on_tick()
+        self.assertNotEqual((controller.donut.x() + half, controller.donut.y() + half), (320, 260))
+
+        # Even if an outcome badge was still visible at an old spot, new trigger-key summon moves to cursor
+        controller.donut.show_outcome(DonutState.SUCCESS, "-40%", "20 KB saved", auto_hide_ms=0)
+        cursor_state["pos"] = (280, 240)
+        controller._on_hold_started()
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        self.assertEqual((controller.donut.x() + half, controller.donut.y() + half), (280, 240))
+
+        # Hiding and re-summoning from GUI still restores the parked GUI position
+        controller.donut.hide_overlay()
+        controller.main_window.donut_btn.click()
+        self.assertTrue(controller.donut.is_manual_pinned)
+        self.assertEqual((controller.donut.x(), controller.donut.y()), parked_origin)
+        controller.stop()
+
+    def test_forgiving_two_click_drag_timing_and_movement_buffer(self) -> None:
+        store = ConfigStore(self.root / "forgiving_2click_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        controller.main_window.home_summon_btn.click()
+        donut = controller.donut
+        self.assertTrue(donut.isVisible())
+        start_pos = donut.pos()
+
+        cx, cy = donut._core_center()
+        core_pt = QPoint(int(round(cx)), int(round(cy)))
+        global_c1 = start_pos + core_pt
+
+        # First click (press + release)
+        donut.mousePressEvent(
+            QMouseEvent(QEvent.MouseButtonPress, core_pt, global_c1, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        donut.mouseReleaseEvent(
+            QMouseEvent(QEvent.MouseButtonRelease, core_pt, global_c1, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        )
+        self.assertFalse(donut.is_repositioning)
+
+        # Normal human pause (1.65s since 1st press, 1.45s since 1st release) + 65px drift
+        now = time.monotonic()
+        donut._last_left_press_time = now - 1.65
+        donut._last_left_release_time = now - 1.45
+
+        second_local = core_pt + QPoint(40, 32)
+        global_c2 = start_pos + second_local
+        donut.mousePressEvent(
+            QMouseEvent(QEvent.MouseButtonPress, second_local, global_c2, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        # Must start repositioning immediately on 2nd click without requiring a 3rd click
+        self.assertTrue(donut.is_repositioning)
+
+        global_end = global_c2 + QPoint(90, 60)
+        donut.mouseMoveEvent(
+            QMouseEvent(QEvent.MouseMove, second_local, global_end, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        donut.mouseReleaseEvent(
+            QMouseEvent(QEvent.MouseButtonRelease, second_local, global_end, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        )
+        self.assertFalse(donut.is_repositioning)
+        self.assertIsNotNone(donut.placed_position)
+        self.assertNotEqual((start_pos.x(), start_pos.y()), donut.placed_position)
+        controller.stop()
+
+    def test_gui_summoned_donut_stays_alive_on_cancel_and_outcome(self) -> None:
+        sample = self.root / "gui_keep_alive.jpg"
+        rng = random.Random(41)
+        im = Image.new("RGB", (800, 600))
+        draw = ImageDraw.Draw(im)
+        for _ in range(200):
+            x0, y0 = rng.randint(0, 700), rng.randint(0, 500)
+            draw.rectangle((x0, y0, x0 + 80, y0 + 80), fill=(rng.randint(0, 255), 120, 180))
+        im.save(str(sample), "JPEG", quality=95)
+
+        store = ConfigStore(self.root / "gui_keep_alive_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        cancels = []
+        controller.donut.cancel_requested.connect(lambda: cancels.append(True))
+
+        # Summon from GUI
+        controller.main_window.donut_btn.click()
+        self.assertTrue(controller.donut.isVisible())
+        self.assertTrue(controller.donut.is_manual_pinned)
+
+        cx, cy = controller.donut._core_center()
+        center_pt = QPoint(int(round(cx)), int(round(cy)))
+        outside_pt = QPoint(6, 6)
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+
+        # 1) Drag file to center cancel -> must NOT disappear
+        controller.donut.dragEnterEvent(QDragEnterEvent(center_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        controller.donut.dropEvent(QDropEvent(center_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.app.processEvents()
+        self.assertEqual(cancels, [])
+        self.assertTrue(controller.donut.isVisible())
+        self.assertTrue(controller.donut.is_manual_pinned)
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        self.assertFalse(controller.donut.is_drag_active)
+
+        # 2) Drag file outside petals -> also stays alive
+        controller.donut.dragEnterEvent(QDragEnterEvent(outside_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        controller.donut.dropEvent(QDropEvent(outside_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.app.processEvents()
+        self.assertTrue(controller.donut.isVisible())
+        self.assertTrue(controller.donut.is_manual_pinned)
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+
+        # 3) After outcome timer expires on GUI-summoned donut, it returns to SUMMONED ready for next drag
+        controller.donut.show_outcome(DonutState.SUCCESS, "-45%", "40 KB saved", auto_hide_ms=40)
+        loop = QEventLoop()
+        QTimer.singleShot(110, loop.quit)
+        loop.exec_()
+        self.assertTrue(controller.donut.isVisible())
+        self.assertTrue(controller.donut.is_manual_pinned)
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        controller.stop()
+
+    def test_drag_to_action_radial_wings_and_drag_past_handoff_to_reposition(self) -> None:
+        store = ConfigStore(self.root / "action_wings_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        settings_calls = []
+        quit_calls = []
+        controller.donut.settings_requested.connect(lambda: settings_calls.append(True))
+        controller.donut.quit_requested.disconnect(controller.quit_application)
+        controller.donut.quit_requested.connect(lambda: quit_calls.append(True))
+
+        controller.main_window.donut_btn.click()
+        donut = controller.donut
+        self.assertTrue(donut.isVisible())
+
+        cx, cy = donut._core_center()
+        core_pt = QPoint(int(round(cx)), int(round(cy)))
+        start_pos = donut.pos()
+        global_core = start_pos + core_pt
+
+        # Press on core -> move slightly (>8px) -> opens compact action wings, no label revealed yet
+        donut.mousePressEvent(
+            QMouseEvent(QEvent.MouseButtonPress, core_pt, global_core, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        donut.mouseMoveEvent(
+            QMouseEvent(QEvent.MouseMove, core_pt + QPoint(0, -14), global_core + QPoint(0, -14), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertTrue(donut.is_action_drag_active)
+        self.assertIsNone(donut.hovered_action_wing)
+        self.assertEqual(donut._status_title, "Actions")
+
+        # Drag onto each wing and verify hover reveals its action name; release triggers action
+        wings, is_free, full_wing_r = donut._compute_action_wing_geometries()
+        self.assertTrue(is_free)
+        self.assertEqual([w.wing.key for w in wings], ["settings", "hide", "quit"])
+
+        # Hover & release on "settings" (index 0, top) -> opens real PreferencesView and closes cleanly
+        w_set = wings[0]
+        r_mid = (w_set.r_in + w_set.r_out) / 2.0
+        rad_set = math.radians(w_set.mid_cw_deg - 90.0)
+        set_local = QPoint(int(round(cx + r_mid * math.cos(rad_set))), int(round(cy + r_mid * math.sin(rad_set))))
+        donut.mouseMoveEvent(
+            QMouseEvent(QEvent.MouseMove, set_local, start_pos + set_local, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertIsNotNone(donut.hovered_action_wing)
+        self.assertEqual(donut.hovered_action_wing.key, "settings")  # type: ignore[union-attr]
+        self.assertEqual(donut._status_title, "Settings")
+        donut._action_progress = 1.0
+        donut.repaint()
+
+        prefs_opened = []
+
+        def _close_prefs_if_open() -> None:
+            dlg = controller._active_preferences
+            if dlg is not None:
+                prefs_opened.append(True)
+                dlg.reject()
+            else:
+                QTimer.singleShot(20, _close_prefs_if_open)
+
+        QTimer.singleShot(20, _close_prefs_if_open)
+        donut.mouseReleaseEvent(
+            QMouseEvent(QEvent.MouseButtonRelease, set_local, start_pos + set_local, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        )
+        self.assertEqual(settings_calls, [True])
+        self.assertEqual(prefs_opened, [True])
+        self.assertFalse(donut.is_action_drag_active)
+        self.assertTrue(donut.isVisible())
+
+        # Drag onto "quit" wing and release
+        donut._last_left_press_time = None
+        donut._last_left_release_time = None
+        w_quit = wings[2]
+        rad_quit = math.radians(w_quit.mid_cw_deg - 90.0)
+        quit_local = QPoint(int(round(cx + r_mid * math.cos(rad_quit))), int(round(cy + r_mid * math.sin(rad_quit))))
+        donut.mousePressEvent(
+            QMouseEvent(QEvent.MouseButtonPress, core_pt, global_core, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        donut.mouseMoveEvent(
+            QMouseEvent(QEvent.MouseMove, quit_local, start_pos + quit_local, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertEqual(donut.hovered_action_wing.key, "quit")  # type: ignore[union-attr]
+        self.assertEqual(donut._status_title, "Quit SMOL")
+        donut.mouseReleaseEvent(
+            QMouseEvent(QEvent.MouseButtonRelease, quit_local, start_pos + quit_local, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        )
+        self.assertEqual(quit_calls, [True])
+
+        # Drag onto "hide" wing and release -> hides donut cleanly
+        donut._last_left_press_time = None
+        donut._last_left_release_time = None
+        w_hide = wings[1]
+        rad_hide = math.radians(w_hide.mid_cw_deg - 90.0)
+        hide_local = QPoint(int(round(cx + r_mid * math.cos(rad_hide))), int(round(cy + r_mid * math.sin(rad_hide))))
+        donut.mousePressEvent(
+            QMouseEvent(QEvent.MouseButtonPress, core_pt, global_core, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        donut.mouseMoveEvent(
+            QMouseEvent(QEvent.MouseMove, hide_local, start_pos + hide_local, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertEqual(donut.hovered_action_wing.key, "hide")  # type: ignore[union-attr]
+        self.assertEqual(donut._status_title, "Hide SMOL")
+        donut.mouseReleaseEvent(
+            QMouseEvent(QEvent.MouseButtonRelease, hide_local, start_pos + hide_local, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        )
+        self.assertFalse(donut.isVisible())
+        self.assertEqual(donut.state, DonutState.IDLE)
+
+        # Re-summon, start drag into wings, then drag FURTHER PAST wings -> smooth handoff to reposition
+        controller.main_window.donut_btn.click()
+        self.assertTrue(donut.isVisible())
+        start_pos2 = donut.pos()
+        cx2, cy2 = donut._core_center()
+        core_pt2 = QPoint(int(round(cx2)), int(round(cy2)))
+        global_core2 = start_pos2 + core_pt2
+
+        donut.mousePressEvent(
+            QMouseEvent(QEvent.MouseButtonPress, core_pt2, global_core2, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        # First inside wing band
+        donut.mouseMoveEvent(
+            QMouseEvent(QEvent.MouseMove, core_pt2 + QPoint(0, -75), global_core2 + QPoint(0, -75), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertTrue(donut.is_action_drag_active)
+        self.assertFalse(donut.is_repositioning)
+
+        # Drag further past wings (> full_wing_r + handoff pad) on same drag gesture
+        past_offset = QPoint(int(round(full_wing_r + 55.0)), 40)
+        donut.mouseMoveEvent(
+            QMouseEvent(QEvent.MouseMove, core_pt2 + past_offset, global_core2 + past_offset, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertFalse(donut.is_action_drag_active)
+        self.assertTrue(donut.is_repositioning)
+
+        # Continue dragging and release to place
+        final_offset = past_offset + QPoint(65, 50)
+        donut.mouseMoveEvent(
+            QMouseEvent(QEvent.MouseMove, core_pt2 + final_offset, global_core2 + final_offset, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        donut.mouseReleaseEvent(
+            QMouseEvent(QEvent.MouseButtonRelease, core_pt2 + final_offset, global_core2 + final_offset, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        )
+        self.assertFalse(donut.is_repositioning)
+        self.assertIsNotNone(donut.placed_position)
+        self.assertNotEqual((start_pos2.x(), start_pos2.y()), donut.placed_position)
+
+        # Edge/sponge adaptation for action wings near wall & corner
+        donut._simulated_rooms = (55.0, 260.0, 220.0, 220.0)
+        edge_wings, edge_free, _ = donut._compute_action_wing_geometries()
+        self.assertFalse(edge_free)
+        self.assertEqual(len(edge_wings), 3)
+        for w_g in edge_wings:
+            mid_rad = math.radians(w_g.mid_cw_deg - 90.0)
+            px = cx2 + ((w_g.r_in + w_g.r_out) / 2.0) * math.cos(mid_rad)
+            py = cy2 + ((w_g.r_in + w_g.r_out) / 2.0) * math.sin(mid_rad)
+            picked = donut.select_action_wing_at(px, py)
+            self.assertIsNotNone(picked)
+            self.assertEqual(picked.key, w_g.wing.key)  # type: ignore[union-attr]
+        donut._simulated_rooms = None
+        controller.stop()
+
+    def test_donut_size_adjustment_and_live_folded_expanded_preview_in_settings(self) -> None:
+        store = ConfigStore(self.root / "donut_size_cfg.json")
+        cfg = store.load()
+
+        prefs = PreferencesView(cfg)
+        self.assertEqual(prefs.donut_size_slider.value(), 100)
+        self.assertEqual(prefs.folded_preview.size_scale, 1.0)
+        self.assertEqual(prefs.expanded_preview.size_scale, 1.0)
+
+        # Resize slider to 135% -> both folded and expanded live previews update immediately
+        prefs.donut_size_slider.setValue(135)
+        self.assertIn("135%", prefs.donut_size_label.text())
+        self.assertEqual(prefs.folded_preview.size_scale, 1.35)
+        self.assertEqual(prefs.expanded_preview.size_scale, 1.35)
+
+        # Verify folded & expanded previews render cleanly across Center, Edge, and Corner sponge modes
+        prefs.folded_preview.resize(200, 250)
+        prefs.expanded_preview.resize(300, 250)
+        prefs.folded_preview.grab()
+
+        for placement in ("center", "edge", "corner"):
+            prefs._preview_place_buttons[placement].click()
+            self.assertEqual(prefs.expanded_preview.placement, placement)
+            for wing_kind in ("size", "actions"):
+                prefs._preview_wing_buttons[wing_kind].click()
+                self.assertEqual(prefs.expanded_preview.wing_kind, wing_kind)
+                prefs.expanded_preview.grab()
+                if wing_kind == "size":
+                    primaries, _, is_free = prefs.expanded_preview._renderer._compute_petal_geometries()
+                    self.assertEqual(len(primaries), 6)
+                    self.assertEqual(is_free, placement == "center")
+                else:
+                    wings, is_free, _ = prefs.expanded_preview._renderer._compute_action_wing_geometries()
+                    self.assertEqual(len(wings), 3)
+                    self.assertEqual(is_free, placement == "center")
+
+        updated_cfg = prefs.updated_config()
+        self.assertEqual(updated_cfg["donut_scale"], 1.35)
+
+        # Applying config to AppController resizes the live DonutOverlay cleanly
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+        controller._apply_updated_config(updated_cfg)
+        self.assertEqual(controller.donut.size_scale, 1.35)
+        expected_canvas = int(round(440 * 1.35))
+        self.assertEqual(controller.donut.width(), expected_canvas)
+        self.assertEqual(controller.main_window.donut_size_spin.value(), 135)
+
+        controller.donut.summon(manual_pinned=True)
+        cx, cy = controller.donut._core_center()
+        step = 360.0 / float(len(controller.donut.segments))
+        rad = math.radians((step / 2.0) - 90.0)
+        scaled_r = 100.0 * 1.35
+        picked = controller.donut.select_segment_at(cx + scaled_r * math.cos(rad), cy + scaled_r * math.sin(rad))
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked.key, "50KB")  # type: ignore[union-attr]
+        controller.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -138,6 +138,23 @@ class TestConfigStore(unittest.TestCase):
         self.assertTrue(reloaded["custom_target"]["configured"])
         self.assertEqual(reloaded["custom_target"]["target_bytes"], 75 * 1000)
 
+    def test_donut_scale_defaults_roundtrip_and_sanitization(self) -> None:
+        path = self.root / "donut_scale.json"
+        store = ConfigStore(path)
+        cfg = store.load()
+        self.assertEqual(cfg["donut_scale"], 1.0)
+
+        cfg["donut_scale"] = 1.35
+        saved = store.save(cfg)
+        self.assertEqual(saved["donut_scale"], 1.35)
+        self.assertEqual(ConfigStore(path).load()["donut_scale"], 1.35)
+
+        # Clamps out-of-range and invalid values cleanly
+        self.assertEqual(store.save({"donut_scale": 0.2})["donut_scale"], 0.7)
+        self.assertEqual(store.save({"donut_scale": 3.0})["donut_scale"], 1.5)
+        self.assertEqual(store.save({"donut_scale": "invalid"})["donut_scale"], 1.0)
+        self.assertEqual(store.save({"donut_scale": float("nan")})["donut_scale"], 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

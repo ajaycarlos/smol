@@ -15,9 +15,12 @@ from smol.config.defaults import (
     COMPRESSION_MODES,
     DEFAULT_CONFIG,
     DEFAULT_CUSTOM_TARGET,
+    DEFAULT_DONUT_SCALE,
     DEFAULT_DWELL_MS,
     KB_BYTES,
+    MAX_DONUT_SCALE,
     MB_BYTES,
+    MIN_DONUT_SCALE,
     PRESET_BYTES_MAP,
     QUALITY_PREFERENCES,
 )
@@ -278,6 +281,14 @@ def sanitize_config(data: Dict[str, Any]) -> Dict[str, Any]:
             merged["donut_core_offset"] = None
     else:
         merged["donut_core_offset"] = None
+
+    try:
+        scale = float(merged.get("donut_scale", DEFAULT_DONUT_SCALE))
+        if not (scale == scale):  # NaN guard
+            scale = DEFAULT_DONUT_SCALE
+    except (TypeError, ValueError):
+        scale = DEFAULT_DONUT_SCALE
+    merged["donut_scale"] = round(max(MIN_DONUT_SCALE, min(MAX_DONUT_SCALE, scale)), 2)
 
     merged["image"] = _sanitize_media_section(
         merged.get("image", {}) if isinstance(merged.get("image"), dict) else {},

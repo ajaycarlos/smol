@@ -34,8 +34,11 @@ from PyQt5.QtWidgets import (
 from smol import __version__
 from smol.config.defaults import (
     COMPRESSION_MODES,
+    DEFAULT_DONUT_SCALE,
     KB_BYTES,
+    MAX_DONUT_SCALE,
     MB_BYTES,
+    MIN_DONUT_SCALE,
     QUALITY_PREFERENCES,
     TARGET_PRESETS,
     TRIGGER_KEYS,
@@ -224,9 +227,9 @@ class MainWindow(QMainWindow):
         hero_layout.addWidget(hero_title)
 
         self.donut_hint_lbl = QLabel(
-            "Hold your trigger key + drag a file anywhere to summon the floating donut, "
+            "Hold your trigger key + drag a file anywhere to summon the floating donut at your cursor, "
             "or click Summon SMOL (Ctrl+Shift+S) to pin it on screen. "
-            "Hold the trigger key + drag the donut itself to place it anywhere."
+            "Drag the donut itself for Hide/Settings/Quit wings (drag further to move), or double-click + drag."
         )
         self.donut_hint_lbl.setObjectName("SubtitleLabel")
         self.donut_hint_lbl.setWordWrap(True)
@@ -294,9 +297,9 @@ class MainWindow(QMainWindow):
         flow_layout.addWidget(flow_head)
 
         steps_text = QLabel(
-            "1. Hold Trigger Key + Drag a JPG, PNG, WEBP, or PDF from your file manager.\n"
-            "2. Drop onto a radial size petal (50 KB – 1 MB, Smallest, or Custom) or the center to cancel.\n"
-            "3. Hold Trigger Key + Drag the summoned donut itself to pin it to a custom screen spot."
+            "1. Hold Trigger Key + Drag a JPG, PNG, WEBP, or PDF — the donut always spawns at your cursor.\n"
+            "2. Drop onto a radial size petal (50 KB – 1 MB, Smallest, or Custom), or center to cancel.\n"
+            "3. Or click Summon SMOL to pin it across multiple drags; drag the donut for quick actions or to move."
         )
         steps_text.setObjectName("SubtitleLabel")
         steps_text.setWordWrap(True)
@@ -483,6 +486,22 @@ class MainWindow(QMainWindow):
         pos_row.addWidget(reset_btn)
         form.addRow("Donut placement:", pos_row)
 
+        size_row = QHBoxLayout()
+        self.donut_size_spin = QSpinBox()
+        self.donut_size_spin.setRange(
+            int(round(MIN_DONUT_SCALE * 100)),
+            int(round(MAX_DONUT_SCALE * 100)),
+        )
+        self.donut_size_spin.setSingleStep(5)
+        self.donut_size_spin.setSuffix("%")
+        self.donut_size_spin.setValue(int(round(DEFAULT_DONUT_SCALE * 100)))
+        size_row.addWidget(self.donut_size_spin)
+        preview_btn = QPushButton("Live Wing Preview…")
+        preview_btn.clicked.connect(self.preferences_requested.emit)
+        size_row.addWidget(preview_btn)
+        size_row.addStretch(1)
+        form.addRow("Donut size:", size_row)
+
         root.addWidget(card)
 
         actions = QHBoxLayout()
@@ -590,6 +609,7 @@ class MainWindow(QMainWindow):
         cfg["dwell_ms"] = int(self.dwell_spin.value())
         cfg["theme"] = str(self.theme_combo.currentData() or "auto")
         cfg["show_notifications"] = self.notifications_chk.isChecked()
+        cfg["donut_scale"] = round(float(self.donut_size_spin.value()) / 100.0, 2)
         self.config_updated.emit(cfg)
 
     def update_config_summary(self, config: Dict[str, Any]) -> None:
@@ -623,8 +643,10 @@ class MainWindow(QMainWindow):
             pos_text = "Following cursor"
             self.reset_pos_btn.setEnabled(False)
 
+        donut_pct = int(round(float(config.get("donut_scale", DEFAULT_DONUT_SCALE)) * 100))
         self.trigger_summary_lbl.setText(
-            f"Trigger: {key_label} ({dwell} ms dwell)\nPlacement: {pos_text}"
+            f"Trigger: {key_label} ({dwell} ms dwell)\n"
+            f"Placement: {pos_text} · Size: {donut_pct}%"
         )
         self.placed_pos_lbl.setText(pos_text)
 
@@ -649,6 +671,7 @@ class MainWindow(QMainWindow):
         self.dwell_spin.setValue(dwell)
         self._set_combo_by_data(self.theme_combo, str(config.get("theme", "auto")))
         self.notifications_chk.setChecked(bool(config.get("show_notifications", True)))
+        self.donut_size_spin.setValue(donut_pct)
 
     @staticmethod
     def _set_combo_by_data(combo: QComboBox, value: Any) -> None:

@@ -14,7 +14,7 @@ from PyQt5.QtCore import QObject, Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import QAction, QApplication, QMenu, QSystemTrayIcon
 
-from smol.config.defaults import DEFAULT_DWELL_MS, KB_BYTES
+from smol.config.defaults import DEFAULT_DONUT_SCALE, DEFAULT_DWELL_MS, KB_BYTES
 from smol.config.store import ConfigStore, apply_custom_target_to_config
 from smol.core.models import CompressionJob, DropTargetOverride, JobStatus
 from smol.core.pipeline import CompressionPipeline
@@ -128,6 +128,7 @@ class AppController(QObject):
             mouse_pressed_provider=self.platform_hooks.is_left_mouse_pressed,
             trigger_key=str(self.config.get("trigger_key", "ctrl")),
             trigger_key_pressed_provider=self._is_trigger_key_pressed,
+            size_scale=float(self.config.get("donut_scale", DEFAULT_DONUT_SCALE)),
         )
         saved_pos = self.config.get("donut_position")
         saved_offset = self.config.get("donut_core_offset")
@@ -168,6 +169,8 @@ class AppController(QObject):
         self.donut.custom_prompt_started.connect(self._on_custom_prompt_started)
         self.donut.position_changed.connect(self._on_donut_position_changed)
         self.donut.cancel_requested.connect(self._on_cancel_triggered)
+        self.donut.settings_requested.connect(self.open_preferences)
+        self.donut.quit_requested.connect(self.quit_application)
         self.donut.visibility_changed.connect(self._on_donut_visibility_changed)
 
         self.main_window.preferences_requested.connect(self.open_preferences)
@@ -436,9 +439,13 @@ class AppController(QObject):
             self._active_preferences.raise_()
             self._active_preferences.activateWindow()
             return
-        dialog = PreferencesView(self.config, parent=self.main_window)
+        parent = self.main_window if self.main_window.isVisible() else None
+        dialog = PreferencesView(self.config, parent=parent)
         self._active_preferences = dialog
         try:
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
             if dialog.exec_() == PreferencesView.Accepted:
                 self._apply_updated_config(dialog.updated_config())
         finally:
@@ -482,6 +489,7 @@ class AppController(QObject):
         self.key_listener.set_target_key(str(self.config.get("trigger_key", "ctrl")))
         self.key_listener.set_dwell_ms(int(self.config.get("dwell_ms", DEFAULT_DWELL_MS)))
         self.donut.set_trigger_key(str(self.config.get("trigger_key", "ctrl")))
+        self.donut.set_size_scale(float(self.config.get("donut_scale", DEFAULT_DONUT_SCALE)))
         self._sync_donut_custom_target()
         self._apply_theme()
         self.main_window.update_config_summary(self.config)
@@ -492,7 +500,7 @@ class AppController(QObject):
         self._hover_release_grace.stop()
         if self.donut.state == DonutState.COMPRESSING:
             return
-        if self.donut.isVisible() and self.donut.is_manual_pinned:
+        if self.donut.isVisible() and not self.donut._dismissing and self.donut.is_manual_pinned:
             self.donut.raise_()
             return
         self.donut.summon(manual_pinned=False)

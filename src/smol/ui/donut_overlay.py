@@ -53,7 +53,13 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from smol.config.defaults import KB_BYTES, MB_BYTES
+from smol.config.defaults import (
+    DEFAULT_DONUT_SCALE,
+    KB_BYTES,
+    MAX_DONUT_SCALE,
+    MB_BYTES,
+    MIN_DONUT_SCALE,
+)
 from smol.core.models import CompressionMode, DropTargetOverride
 from smol.utils.file_ops import format_size_suffix
 
@@ -115,6 +121,31 @@ class _PetalGeometry:
 
 
 @dataclass(frozen=True)
+class ActionWing:
+    """Represents a compact icon-only radial action wing on donut drag."""
+
+    key: str
+    label: str
+    subtitle: str
+
+
+@dataclass(frozen=True)
+class _ActionWingGeometry:
+    """Computed angular & radial bounds for a single radial action wing."""
+
+    index: int
+    wing: ActionWing
+    start_cw_deg: float
+    span_deg: float
+    r_in: float
+    r_out: float
+
+    @property
+    def mid_cw_deg(self) -> float:
+        return (self.start_cw_deg + (self.span_deg / 2.0)) % 360.0
+
+
+@dataclass(frozen=True)
 class InnerTextLayout:
     """Computed font and bounding geometry for text inside the donut inner ring."""
 
@@ -125,6 +156,13 @@ class InnerTextLayout:
     sub_font: Optional[QFont]
     sub_rect: Optional[QRectF]
     sub_flags: int
+
+
+DEFAULT_ACTION_WINGS: List[ActionWing] = [
+    ActionWing("settings", "Settings", "Preferences"),
+    ActionWing("hide", "Hide SMOL", "Hide donut"),
+    ActionWing("quit", "Quit SMOL", "Close app"),
+]
 
 
 DEFAULT_RADIAL_SEGMENTS: List[RadialSegment] = [
@@ -240,6 +278,8 @@ class DonutOverlay(QWidget):
     custom_prompt_started = pyqtSignal()
     position_changed = pyqtSignal(int, int)
     cancel_requested = pyqtSignal()
+    settings_requested = pyqtSignal()
+    quit_requested = pyqtSignal()
     visibility_changed = pyqtSignal(bool)
 
     _CANVAS_SIZE = 440
@@ -254,6 +294,9 @@ class DonutOverlay(QWidget):
     _BRANCH_OUTER_HIT = 194.0
     _BRANCH_FAN_SPAN_DEG = 86.0
     _BRANCH_GAP_DEG = 5.0
+    _ACTION_WING_THICKNESS = 38.0
+    _ACTION_REPOSITION_PAD = 22.0
+    _ACTION_DRAG_START_PX = 8.0
 
     def __init__(
         self,
@@ -261,6 +304,7 @@ class DonutOverlay(QWidget):
         mouse_pressed_provider: Optional[Callable[[], bool]] = None,
         trigger_key: str = "ctrl",
         trigger_key_pressed_provider: Optional[Callable[[], bool]] = None,
+        size_scale: float = DEFAULT_DONUT_SCALE,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -268,6 +312,7 @@ class DonutOverlay(QWidget):
         self._mouse_pressed_provider = mouse_pressed_provider
         self._trigger_key = str(trigger_key or "ctrl").strip().lower()
         self._trigger_key_pressed_provider = trigger_key_pressed_provider
+        self._size_scale: float = self._clamp_size_scale(size_scale)
 
         self.setWindowFlags(
             Qt.FramelessWindowHint
@@ -279,7 +324,8 @@ class DonutOverlay(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setAcceptDrops(True)
         self.setMouseTracking(True)
-        self.setFixedSize(self._CANVAS_SIZE, self._CANVAS_SIZE)
+        canvas_px = self._canvas_size_px()
+        self.setFixedSize(canvas_px, canvas_px)
 
         self._state: DonutState = DonutState.IDLE
         self._manual_pinned = False
@@ -305,6 +351,9 @@ class DonutOverlay(QWidget):
         self._placed_core_offset: Tuple[float, float] = (0.0, 0.0)
         self._repositioning: bool = False
         self._reposition_center_offset: Optional[QPoint] = None
+        self._reposition_offset_fx: float = 0.0
+        self._reposition_offset_fy: float = 0.0
+        self._reposition_ease_to_center: bool = False
         self._reposition_mouse_confirmed_down: bool = False
         self._last_left_press_time: Optional[float] = None
         self._last_left_release_time: Optional[float] = None
@@ -312,6 +361,17 @@ class DonutOverlay(QWidget):
         self._last_left_release_pos: Optional[QPoint] = None
         self._locked_during_hover = False
         self._last_mask_signature: Optional[Tuple[object, ...]] = None
+        self._simulated_rooms: Optional[Tuple[float, float, float, float]] = None
+
+        # Core drag-to-action radial wing state
+        self._core_drag_pressing: bool = False
+        self._core_drag_press_pos: Optional[QPoint] = None
+        self._core_drag_mouse_confirmed_down: bool = False
+        self._action_drag_active: bool = False
+        self._action_wings: List[ActionWing] = list(DEFAULT_ACTION_WINGS)
+        self._action_progress: float = 0.0
+        self._hovered_action_index: Optional[int] = None
+        self._action_hover_weights: List[float] = [0.0] * len(self._action_wings)
 
         # Saved custom target state
         self._custom_value: float = 150.0
@@ -343,6 +403,10 @@ class DonutOverlay(QWidget):
         self._branch_anim.setDuration(190)
         self._branch_anim.setEasingCurve(QEasingCurve.OutCubic)
 
+        self._action_anim = QPropertyAnimation(self, b"actionProgress", self)
+        self._action_anim.setDuration(180)
+        self._action_anim.setEasingCurve(QEasingCurve.OutCubic)
+
         self._appear_anim = QPropertyAnimation(self, b"appearProgress", self)
         self._appear_anim.setDuration(165)
 
@@ -356,7 +420,17 @@ class DonutOverlay(QWidget):
 
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
-        self._hide_timer.timeout.connect(self.dismiss_animated)
+        self._hide_timer.timeout.connect(self._on_outcome_timer_expired)
+
+    @pyqtProperty(float)
+    def actionProgress(self) -> float:
+        return self._action_progress
+
+    @actionProgress.setter
+    def actionProgress(self, value: float) -> None:
+        self._action_progress = max(0.0, float(value))
+        self._update_hit_mask()
+        self.update()
 
     @pyqtProperty(float)
     def radialProgress(self) -> float:
@@ -401,6 +475,88 @@ class DonutOverlay(QWidget):
         self.setWindowOpacity(v)
         self.update()
 
+    @staticmethod
+    def _clamp_size_scale(scale: float) -> float:
+        try:
+            val = float(scale)
+            if not (val == val):
+                val = DEFAULT_DONUT_SCALE
+        except (TypeError, ValueError):
+            val = DEFAULT_DONUT_SCALE
+        return round(max(MIN_DONUT_SCALE, min(MAX_DONUT_SCALE, val)), 2)
+
+    def _canvas_size_px(self) -> int:
+        return max(240, int(round(self._CANVAS_SIZE * self._size_scale)))
+
+    def _core_radius_px(self) -> float:
+        return self._CORE_RADIUS * self._size_scale
+
+    def _core_thickness_px(self) -> float:
+        return self._CORE_THICKNESS * self._size_scale
+
+    def _core_mask_radius_px(self) -> float:
+        return self._CORE_MASK_RADIUS * self._size_scale
+
+    def _core_edge_margin_px(self) -> float:
+        return self._CORE_EDGE_MARGIN * self._size_scale
+
+    def _radial_inner_hit_px(self) -> float:
+        return self._RADIAL_INNER_HIT * self._size_scale
+
+    def _action_wing_outer_px(self) -> float:
+        inner_base = (self._CORE_RADIUS + self._CORE_THICKNESS * 0.55 + 8.0) * self._size_scale
+        return inner_base + self._ACTION_WING_THICKNESS * self._size_scale
+
+    def _action_reposition_handoff_px(self) -> float:
+        return self._action_wing_outer_px() + self._ACTION_REPOSITION_PAD * self._size_scale
+
+    @property
+    def size_scale(self) -> float:
+        return self._size_scale
+
+    def set_size_scale(self, scale: float) -> None:
+        """Resize the donut overlay cleanly while preserving its screen center."""
+        new_scale = self._clamp_size_scale(scale)
+        if abs(new_scale - self._size_scale) < 1e-4:
+            return
+
+        old_half = self.width() / 2.0
+        cur_gx: Optional[float] = None
+        cur_gy: Optional[float] = None
+        if self.isVisible() or self._pos_x is not None:
+            wx = self._pos_x if self._pos_x is not None else float(self.x())
+            wy = self._pos_y if self._pos_y is not None else float(self.y())
+            cur_gx = wx + old_half + self._core_offset_x
+            cur_gy = wy + old_half + self._core_offset_y
+
+        placed_gx: Optional[float] = None
+        placed_gy: Optional[float] = None
+        if self._placed_pos is not None:
+            placed_gx = self._placed_pos[0] + old_half + self._placed_core_offset[0]
+            placed_gy = self._placed_pos[1] + old_half + self._placed_core_offset[1]
+
+        self._size_scale = new_scale
+        canvas_px = self._canvas_size_px()
+        self.setFixedSize(canvas_px, canvas_px)
+
+        if placed_gx is not None and placed_gy is not None:
+            wx_p, wy_p, ox_p, oy_p = self._layout_for_screen_center(placed_gx, placed_gy)
+            self._placed_pos = (wx_p, wy_p)
+            self._placed_core_offset = (ox_p, oy_p)
+
+        if cur_gx is not None and cur_gy is not None:
+            wx_c, wy_c, ox_c, oy_c = self._layout_for_screen_center(cur_gx, cur_gy)
+            self._pos_x = wx_c
+            self._pos_y = wy_c
+            self._core_offset_x = ox_c
+            self._core_offset_y = oy_c
+            if self.isVisible():
+                self.move(int(round(wx_c)), int(round(wy_c)))
+
+        if self.isVisible():
+            self._update_hit_mask(force=True)
+            self.update()
+
     @property
     def state(self) -> DonutState:
         return self._state
@@ -412,6 +568,21 @@ class DonutOverlay(QWidget):
     @property
     def is_drag_active(self) -> bool:
         return self._drag_active
+
+    @property
+    def is_action_drag_active(self) -> bool:
+        return self._action_drag_active
+
+    @property
+    def action_wings(self) -> List[ActionWing]:
+        return list(self._action_wings)
+
+    @property
+    def hovered_action_wing(self) -> Optional[ActionWing]:
+        if self._hovered_action_index is not None:
+            if 0 <= self._hovered_action_index < len(self._action_wings):
+                return self._action_wings[self._hovered_action_index]
+        return None
 
     @property
     def is_repositioning(self) -> bool:
@@ -458,7 +629,7 @@ class DonutOverlay(QWidget):
             self._core_offset_x = 0.0
             self._core_offset_y = 0.0
             return
-        half = self._CANVAS_SIZE / 2.0
+        half = self.width() / 2.0
         ox = float(core_offset[0]) if core_offset is not None else 0.0
         oy = float(core_offset[1]) if core_offset is not None else 0.0
         gx = float(x) + half + ox
@@ -631,6 +802,27 @@ class DonutOverlay(QWidget):
         self._branch_anim.start()
         self._update_hit_mask()
 
+    def _animate_action_wings(self, expand: bool) -> None:
+        self._action_anim.stop()
+        self._action_anim.setDuration(180 if expand else 135)
+        curve = QEasingCurve(QEasingCurve.OutBack if expand else QEasingCurve.InOutCubic)
+        if expand:
+            curve.setOvershoot(1.10)
+        self._action_anim.setEasingCurve(curve)
+        self._action_anim.setStartValue(self._action_progress)
+        self._action_anim.setEndValue(1.0 if expand else 0.0)
+        self._action_anim.start()
+
+    def expand_action_wings(self) -> None:
+        """Fan out the compact icon-only action wings smoothly around the donut."""
+        self._animate_action_wings(True)
+
+    def collapse_action_wings(self) -> None:
+        """Collapse the radial action wings smoothly back into the donut."""
+        self._hovered_action_index = None
+        self._animate_action_wings(False)
+        self._update_hit_mask()
+
     def expand_radial_ring(self) -> None:
         """Fan out the radial target-size petals smoothly around the donut."""
         self._animate_radial(True)
@@ -657,6 +849,42 @@ class DonutOverlay(QWidget):
         self.setWindowOpacity(0.0)
         self._appear_anim.start()
 
+    def _on_outcome_timer_expired(self) -> None:
+        if self._manual_pinned and self._state in (
+            DonutState.SUCCESS,
+            DonutState.WARNING,
+            DonutState.ERROR,
+        ):
+            self._return_to_pinned_summoned()
+            return
+        self.dismiss_animated()
+
+    def _return_to_pinned_summoned(self) -> None:
+        """Return a GUI-summoned donut cleanly to ready state after outcome or cancel."""
+        self._hide_timer.stop()
+        self._drag_active = False
+        self._locked_during_hover = False
+        self._hover_count = 0
+        self._progress = 0.0
+        self._awaiting_custom_input = False
+        self._pending_custom_paths = []
+        self._hovered_segment_index = None
+        self._hovered_branch_index = None
+        self._center_cancel_hovered = False
+        self._center_cancel_weight = 0.0
+        self.collapse_radial_ring()
+        self.collapse_action_wings()
+        self._state = DonutState.SUMMONED
+        self._scale_target = 1.0
+        self._status_title = "SMOL"
+        self._status_subtitle = "Drop file"
+        self._update_hit_mask(force=True)
+        self.update()
+
+    def _cancel_drag_keeping_summoned(self) -> None:
+        """Cancel current file drag-and-drop without hiding a GUI-summoned donut."""
+        self._return_to_pinned_summoned()
+
     def dismiss_animated(self) -> None:
         """Smoothly fade, shrink, and collapse the donut before hiding."""
         if not self.isVisible() or self._state == DonutState.IDLE:
@@ -670,6 +898,7 @@ class DonutOverlay(QWidget):
         self._dismissing = True
         self._appear_anim.stop()
         self.collapse_radial_ring()
+        self.collapse_action_wings()
         self._dismiss_anim.stop()
         self._dismiss_anim.setEasingCurve(QEasingCurve.InCubic)
         self._dismiss_anim.setStartValue(max(0.05, min(1.0, self.windowOpacity())))
@@ -682,7 +911,7 @@ class DonutOverlay(QWidget):
             self.hide_overlay()
 
     def summon(self, manual_pinned: bool = False) -> None:
-        """Show the donut near the cursor and begin smooth 60fps tracking."""
+        """Show the donut near the cursor (or placed spot when pinned) and begin tracking."""
         if self._state == DonutState.COMPRESSING:
             self.raise_()
             return
@@ -698,22 +927,31 @@ class DonutOverlay(QWidget):
         self._progress = 0.0
         self._hovered_segment_index = None
         self._hovered_branch_index = None
+        self._hovered_action_index = None
         self._center_cancel_hovered = False
         self._center_cancel_weight = 0.0
         self._branch_open = False
         self._radial_anim.stop()
         self._branch_anim.stop()
+        self._action_anim.stop()
         self._radial_progress = 0.0
         self._branch_progress = 0.0
+        self._action_progress = 0.0
+        self._action_hover_weights = [0.0] * len(self._action_wings)
         self._state = DonutState.SUMMONED
         self._clear_reposition_state()
+        self._clear_core_drag_state()
         self._status_title = "SMOL"
         self._status_subtitle = "Drop file"
         self._scale_target = 1.0
-        if not was_visible:
-            self._scale_current = 0.72
-            if self._placed_pos is not None:
-                half = self._CANVAS_SIZE / 2.0
+        # Trigger-key summon (manual_pinned=False) ALWAYS spawns at the current cursor
+        # position, even if a parked position was saved from an earlier GUI summon or
+        # if an outcome badge was still visible.
+        if not was_visible or not manual_pinned:
+            if not was_visible:
+                self._scale_current = 0.72
+            if manual_pinned and self._placed_pos is not None:
+                half = self.width() / 2.0
                 gx = self._placed_pos[0] + half + self._placed_core_offset[0]
                 gy = self._placed_pos[1] + half + self._placed_core_offset[1]
                 wx, wy, nox, oyy = self._layout_for_screen_center(gx, gy)
@@ -727,9 +965,13 @@ class DonutOverlay(QWidget):
                 self._core_offset_y = 0.0
                 self._snap_to_cursor(initial=True)
             self._update_hit_mask(force=True)
-            self.show()
-            self.raise_()
-            self._start_appear_animation()
+            if not was_visible:
+                self.show()
+                self.raise_()
+                self._start_appear_animation()
+            else:
+                self.setWindowOpacity(1.0)
+                self.raise_()
         else:
             self.setWindowOpacity(1.0)
             self._update_hit_mask(force=True)
@@ -753,19 +995,22 @@ class DonutOverlay(QWidget):
         self._locked_during_hover = True
         self._hovered_segment_index = None
         self._hovered_branch_index = None
+        self._hovered_action_index = None
         self._center_cancel_hovered = False
         self._center_cancel_weight = 0.0
         self._set_branch_open(False)
         if self._radial_progress > 0.0:
             self._animate_radial(False)
+        if self._action_progress > 0.0:
+            self._animate_action_wings(False)
         self._state = DonutState.COMPRESSING
         self._progress = max(0.0, min(100.0, float(progress)))
         self._status_title = f"{int(round(self._progress))}%"
         self._status_subtitle = label or "Smolifying"
         self._scale_target = 1.02
         if not was_visible:
-            if self._placed_pos is not None:
-                half = self._CANVAS_SIZE / 2.0
+            if self._manual_pinned and self._placed_pos is not None:
+                half = self.width() / 2.0
                 gx = self._placed_pos[0] + half + self._placed_core_offset[0]
                 gy = self._placed_pos[1] + half + self._placed_core_offset[1]
                 wx, wy, nox, oyy = self._layout_for_screen_center(gx, gy)
@@ -797,7 +1042,7 @@ class DonutOverlay(QWidget):
         subtitle: str = "",
         auto_hide_ms: int = 1600,
     ) -> None:
-        """Display final success, warning, or error state and auto-hide smoothly."""
+        """Display final success, warning, or error state and auto-hide (or return if pinned)."""
         was_visible = self.isVisible()
         self._dismissing = False
         self._dismiss_anim.stop()
@@ -807,22 +1052,24 @@ class DonutOverlay(QWidget):
         self._drag_active = False
         self._awaiting_custom_input = False
         self._locked_during_hover = True
-        self._manual_pinned = False
         self._hovered_segment_index = None
         self._hovered_branch_index = None
+        self._hovered_action_index = None
         self._center_cancel_hovered = False
         self._center_cancel_weight = 0.0
         self._branch_open = False
         self._radial_anim.stop()
         self._branch_anim.stop()
+        self._action_anim.stop()
         self._radial_progress = 0.0
         self._branch_progress = 0.0
+        self._action_progress = 0.0
         self._status_title = title
         self._status_subtitle = subtitle
         self._scale_target = 1.06 if state == DonutState.SUCCESS else 1.0
         if not was_visible:
-            if self._placed_pos is not None:
-                half = self._CANVAS_SIZE / 2.0
+            if self._manual_pinned and self._placed_pos is not None:
+                half = self.width() / 2.0
                 gx = self._placed_pos[0] + half + self._placed_core_offset[0]
                 gy = self._placed_pos[1] + half + self._placed_core_offset[1]
                 wx, wy, nox, oyy = self._layout_for_screen_center(gx, gy)
@@ -858,6 +1105,7 @@ class DonutOverlay(QWidget):
         self._dismiss_anim.stop()
         self._radial_anim.stop()
         self._branch_anim.stop()
+        self._action_anim.stop()
         self._anim_timer.stop()
         if self._custom_dialog is not None:
             try:
@@ -870,19 +1118,23 @@ class DonutOverlay(QWidget):
         self._state = DonutState.IDLE
         self._manual_pinned = False
         self._drag_active = False
+        self._clear_core_drag_state()
         self._clear_reposition_state()
         self._locked_during_hover = False
         self._hover_count = 0
         self._progress = 0.0
         self._radial_progress = 0.0
         self._branch_progress = 0.0
+        self._action_progress = 0.0
         self._branch_open = False
         self._hovered_segment_index = None
         self._hovered_branch_index = None
+        self._hovered_action_index = None
         self._center_cancel_hovered = False
         self._center_cancel_weight = 0.0
         self._segment_hover_weights = [0.0] * len(self._segments)
         self._branch_hover_weights = [0.0] * len(self._branch_segments)
+        self._action_hover_weights = [0.0] * len(self._action_wings)
         self._status_title = "SMOL"
         self._status_subtitle = "Drop file"
         self._pos_x = None
@@ -905,11 +1157,13 @@ class DonutOverlay(QWidget):
         """Return True when local coordinates (x, y) lie inside the center cancel hole/core."""
         cx, cy = self._core_center()
         dist = math.hypot(float(x) - cx, float(y) - cy)
-        return dist < self._RADIAL_INNER_HIT
+        return dist < self._radial_inner_hit_px()
 
     def _is_in_core_hit(self, pos: QPoint) -> bool:
         cx, cy = self._core_center()
-        return math.hypot(float(pos.x()) - cx, float(pos.y()) - cy) <= (self._CORE_MASK_RADIUS + 4.0)
+        return math.hypot(float(pos.x()) - cx, float(pos.y()) - cy) <= (
+            self._core_mask_radius_px() + 4.0 * self._size_scale
+        )
 
     def _screen_available_geometry(self) -> Optional[QRect]:
         cx, cy = self._core_center()
@@ -922,6 +1176,8 @@ class DonutOverlay(QWidget):
 
     def _available_directional_rooms(self) -> Tuple[float, float, float, float]:
         """Return (left, right, top, bottom) safe pixel reach from core center."""
+        if self._simulated_rooms is not None:
+            return self._simulated_rooms
         cx, cy = self._core_center()
         wx = self._pos_x if self._pos_x is not None else float(self.x())
         wy = self._pos_y if self._pos_y is not None else float(self.y())
@@ -1010,11 +1266,12 @@ class DonutOverlay(QWidget):
         if not self._segments:
             return [], [], False
 
+        s = self._size_scale
         room_l, room_r, room_t, room_b = self._available_directional_rooms()
         min_room = min(room_l, room_r, room_t, room_b)
-        is_free = min_room >= 126.0
+        is_free = min_room >= 126.0 * s
 
-        inner_base = self._CORE_RADIUS + self._CORE_THICKNESS * 0.55 + 8.0  # ~57.15
+        inner_base = (self._CORE_RADIUS + self._CORE_THICKNESS * 0.55 + 8.0) * s
         p = min(1.08, self._radial_progress) if self._radial_progress > 0.0 else 1.0
 
         primaries: List[_PetalGeometry] = []
@@ -1026,7 +1283,7 @@ class DonutOverlay(QWidget):
             step_deg = 360.0 / float(count)
             gap_deg = 5.0
             arc_span = max(10.0, step_deg - gap_deg)
-            r_out = inner_base + 54.0 * p
+            r_out = inner_base + (54.0 * s) * p
             for idx, seg in enumerate(self._segments):
                 start_cw = idx * step_deg + (gap_deg / 2.0)
                 primaries.append(
@@ -1041,9 +1298,9 @@ class DonutOverlay(QWidget):
                 )
         else:
             # Find open angular space outside wall(s)
-            open_start, _, open_span = self._largest_open_arc(118.0, room_l, room_r, room_t, room_b)
+            open_start, _, open_span = self._largest_open_arc(118.0 * s, room_l, room_r, room_t, room_b)
             if open_span < 95.0:
-                open_start, _, open_span = self._largest_open_arc(102.0, room_l, room_r, room_t, room_b)
+                open_start, _, open_span = self._largest_open_arc(102.0 * s, room_l, room_r, room_t, room_b)
 
             if open_span >= 175.0:
                 # Single-wall sponge compression: fold all 6 petals cleanly into the open arc
@@ -1057,7 +1314,7 @@ class DonutOverlay(QWidget):
                     self._max_ray_distance(open_start + (i + 0.5) * step_deg, room_l, room_r, room_t, room_b)
                     for i in range(count)
                 )
-                target_out = min(124.0, max(106.0, min_arc_r - 8.0))
+                target_out = min(124.0 * s, max(106.0 * s, min_arc_r - 8.0 * s))
                 r_out = inner_base + (target_out - inner_base) * p
                 for idx, seg in enumerate(self._segments):
                     start_cw = (open_start + idx * step_deg + (gap_deg / 2.0)) % 360.0
@@ -1081,13 +1338,13 @@ class DonutOverlay(QWidget):
                     self._max_ray_distance(open_start + (i + 0.5) * step_deg, room_l, room_r, room_t, room_b)
                     for i in range(tier_count)
                 )
-                tier1_in = inner_base - 1.0
-                tier1_out_full = min(104.0, max(92.0, (min_arc_r - 10.0) * 0.60))
-                tier2_in_full = tier1_out_full + 5.0
-                tier2_out_full = min(160.0, max(tier2_in_full + 36.0, min_arc_r - 12.0))
+                tier1_in = inner_base - 1.0 * s
+                tier1_out_full = min(104.0 * s, max(92.0 * s, (min_arc_r - 10.0 * s) * 0.60))
+                tier2_in_full = tier1_out_full + 5.0 * s
+                tier2_out_full = min(160.0 * s, max(tier2_in_full + 36.0 * s, min_arc_r - 12.0 * s))
 
                 tier1_out = tier1_in + (tier1_out_full - tier1_in) * p
-                tier2_in = tier1_out + 5.0 * p
+                tier2_in = tier1_out + 5.0 * s * p
                 tier2_out = tier2_in + (tier2_out_full - tier2_in) * p
 
                 for idx, seg in enumerate(self._segments):
@@ -1112,34 +1369,31 @@ class DonutOverlay(QWidget):
         parent_geom = next((g for g in primaries if g.segment.has_branch), None)
         if parent_geom is not None and self._branch_segments:
             b = (min(1.08, self._branch_progress) * p) if self._branch_progress > 0.0 else 1.0
-            sub_r_in = parent_geom.r_out + 7.0 * b
-            sub_r_out_target = sub_r_in + 56.0 * b
+            sub_r_in = parent_geom.r_out + 7.0 * s * b
+            sub_r_out_target = sub_r_in + 56.0 * s * b
 
             # Center branch around parent petal, nudging away from nearby walls if needed
             desired_mid = parent_geom.mid_cw_deg
             half_fan = self._BRANCH_FAN_SPAN_DEG / 2.0
             if not is_free:
                 # Clamp branch mid angle inside the open arc
-                arc_end = open_start + open_span
-                # Unwrap desired_mid relative to open_start
                 rel_mid = (desired_mid - open_start) % 360.0
                 min_rel = min(open_span * 0.45, half_fan + 2.0)
                 max_rel = max(open_span * 0.55, open_span - half_fan - 2.0)
                 clamped_rel = max(min_rel, min(max_rel, rel_mid))
                 desired_mid = (open_start + clamped_rel) % 360.0
-                avail_branch_r = self._max_ray_distance(desired_mid, room_l, room_r, room_t, room_b) - 8.0
-                if avail_branch_r > sub_r_in + 26.0:
+                avail_branch_r = self._max_ray_distance(desired_mid, room_l, room_r, room_t, room_b) - 8.0 * s
+                if avail_branch_r > sub_r_in + 26.0 * s:
                     sub_r_out_target = min(sub_r_out_target, avail_branch_r)
-                _ = arc_end
             else:
                 # Even if primary petals fit freely, check if branch reaches a nearby wall
                 min_branch_room = min(
                     self._max_ray_distance((desired_mid + off) % 360.0, room_l, room_r, room_t, room_b)
                     for off in (-half_fan * 0.75, 0.0, half_fan * 0.75)
                 )
-                if min_branch_room < sub_r_in + 62.0:
+                if min_branch_room < sub_r_in + 62.0 * s:
                     b_start, _, b_span = self._largest_open_arc(
-                        sub_r_in + 54.0, room_l, room_r, room_t, room_b
+                        sub_r_in + 54.0 * s, room_l, room_r, room_t, room_b
                     )
                     if b_span >= self._BRANCH_FAN_SPAN_DEG:
                         rel_mid = (desired_mid - b_start) % 360.0
@@ -1184,12 +1438,12 @@ class DonutOverlay(QWidget):
                 )
             # Optional 3rd outer pill ("New Size…") just outside Custom when already configured
             if len(self._branch_segments) >= 3:
-                edit_in = sub_r_out_target + 4.0 * b
-                edit_out = edit_in + 36.0 * b
+                edit_in = sub_r_out_target + 4.0 * s * b
+                edit_out = edit_in + 36.0 * s * b
                 avail_edit_r = self._max_ray_distance(
                     (b1_start + sub_span / 2.0) % 360.0, room_l, room_r, room_t, room_b
-                ) - 6.0
-                if avail_edit_r >= edit_in + 22.0:
+                ) - 6.0 * s
+                if avail_edit_r >= edit_in + 22.0 * s:
                     edit_out = min(edit_out, avail_edit_r)
                     branches.append(
                         _PetalGeometry(
@@ -1203,6 +1457,71 @@ class DonutOverlay(QWidget):
                     )
 
         return primaries, branches, is_free
+
+    def _compute_action_wing_geometries(self) -> Tuple[List[_ActionWingGeometry], bool, float]:
+        """Compute compact icon-only radial action wing geometries with edge/sponge adaptation."""
+        if not self._action_wings:
+            return [], True, 0.0
+
+        s = self._size_scale
+        room_l, room_r, room_t, room_b = self._available_directional_rooms()
+        min_room = min(room_l, room_r, room_t, room_b)
+        is_free = min_room >= 106.0 * s
+
+        inner_base = (self._CORE_RADIUS + self._CORE_THICKNESS * 0.55 + 8.0) * s
+        a = min(1.08, self._action_progress) if self._action_progress > 0.0 else 1.0
+        count = len(self._action_wings)
+        wings: List[_ActionWingGeometry] = []
+        full_r_out = inner_base + self._ACTION_WING_THICKNESS * s
+
+        if is_free:
+            step_deg = 360.0 / float(count)
+            gap_deg = 22.0
+            arc_span = max(18.0, step_deg - gap_deg)
+            r_out = inner_base + (self._ACTION_WING_THICKNESS * s) * a
+            for idx, wing in enumerate(self._action_wings):
+                start_cw = (idx * step_deg - (arc_span / 2.0)) % 360.0
+                wings.append(
+                    _ActionWingGeometry(
+                        index=idx,
+                        wing=wing,
+                        start_cw_deg=start_cw,
+                        span_deg=arc_span,
+                        r_in=inner_base,
+                        r_out=r_out,
+                    )
+                )
+        else:
+            open_start, _, open_span = self._largest_open_arc(100.0 * s, room_l, room_r, room_t, room_b)
+            if open_span < 80.0:
+                open_start, _, open_span = self._largest_open_arc(86.0 * s, room_l, room_r, room_t, room_b)
+
+            step_deg = open_span / float(count)
+            gap_deg = min(10.0, max(3.0, step_deg * 0.14))
+            arc_span = max(16.0, step_deg - gap_deg)
+            min_arc_r = min(
+                self._max_ray_distance(open_start + (i + 0.5) * step_deg, room_l, room_r, room_t, room_b)
+                for i in range(count)
+            )
+            full_r_out = min(
+                inner_base + 42.0 * s,
+                max(inner_base + 28.0 * s, min_arc_r - 8.0 * s),
+            )
+            r_out = inner_base + (full_r_out - inner_base) * a
+            for idx, wing in enumerate(self._action_wings):
+                start_cw = (open_start + idx * step_deg + (gap_deg / 2.0)) % 360.0
+                wings.append(
+                    _ActionWingGeometry(
+                        index=idx,
+                        wing=wing,
+                        start_cw_deg=start_cw,
+                        span_deg=arc_span,
+                        r_in=inner_base,
+                        r_out=r_out,
+                    )
+                )
+
+        return wings, is_free, full_r_out
 
     @staticmethod
     def _sector_polygon(
@@ -1234,25 +1553,33 @@ class DonutOverlay(QWidget):
                 self.clearMask()
             return
 
+        s = self._size_scale
         cx, cy = self._core_center()
-        expanded = (
+        expanded_size = (
             self._state in (DonutState.SUMMONED, DonutState.HOVER_READY)
             and (self._drag_active or self._radial_progress > 0.03 or self._branch_open)
         )
+        expanded_actions = (
+            self._state in (DonutState.SUMMONED, DonutState.HOVER_READY)
+            and (self._action_drag_active or self._action_progress > 0.03)
+        )
         sig = (
+            round(s, 2),
             int(round(cx)),
             int(round(cy)),
-            expanded,
+            expanded_size,
+            expanded_actions,
             round(self._radial_progress, 1),
             self._branch_open,
             round(self._branch_progress, 1),
+            round(self._action_progress, 1),
             self._custom_configured,
         )
         if not force and sig == self._last_mask_signature:
             return
         self._last_mask_signature = sig
 
-        core_r = int(math.ceil(self._CORE_MASK_RADIUS))
+        core_r = int(math.ceil(self._core_mask_radius_px()))
         region = QRegion(
             int(round(cx - core_r)),
             int(round(cy - core_r)),
@@ -1260,14 +1587,14 @@ class DonutOverlay(QWidget):
             core_r * 2,
             QRegion.Ellipse,
         )
-        if expanded:
+        if expanded_size:
             primaries, branches, _ = self._compute_petal_geometries()
             for geom in primaries:
                 poly = self._sector_polygon(
                     cx,
                     cy,
-                    max(44.0, geom.r_in - 8.0),
-                    geom.r_out + 12.0,
+                    max(44.0 * s, geom.r_in - 8.0 * s),
+                    geom.r_out + 12.0 * s,
                     geom.start_cw_deg,
                     geom.span_deg,
                     pad_deg=4.0,
@@ -1278,13 +1605,26 @@ class DonutOverlay(QWidget):
                     poly = self._sector_polygon(
                         cx,
                         cy,
-                        max(44.0, b_geom.r_in - 10.0),
-                        b_geom.r_out + 12.0,
+                        max(44.0 * s, b_geom.r_in - 10.0 * s),
+                        b_geom.r_out + 12.0 * s,
                         b_geom.start_cw_deg,
                         b_geom.span_deg,
                         pad_deg=4.0,
                     )
                     region = region.united(QRegion(poly.toPolygon()))
+        if expanded_actions:
+            wings, _, _ = self._compute_action_wing_geometries()
+            for w_geom in wings:
+                poly = self._sector_polygon(
+                    cx,
+                    cy,
+                    max(44.0 * s, w_geom.r_in - 8.0 * s),
+                    w_geom.r_out + 12.0 * s,
+                    w_geom.start_cw_deg,
+                    w_geom.span_deg,
+                    pad_deg=4.0,
+                )
+                region = region.united(QRegion(poly.toPolygon()))
 
         self.setMask(region)
 
@@ -1298,19 +1638,21 @@ class DonutOverlay(QWidget):
         """Return index of primary radial segment at local coordinates (x, y), or None."""
         if not self._segments:
             return None
+        s = self._size_scale
         cx, cy = self._core_center()
         dx = float(x) - cx
         dy = float(y) - cy
         dist = math.hypot(dx, dy)
-        if dist < self._RADIAL_INNER_HIT:
+        inner_hit = self._radial_inner_hit_px()
+        if dist < inner_hit:
             return None
 
         angle_deg = (math.degrees(math.atan2(dy, dx)) + 90.0) % 360.0
         primaries, _, _ = self._compute_petal_geometries()
         for geom in primaries:
             # Allow slightly forgiving hit envelope around painted primary petals
-            r_min = max(self._RADIAL_INNER_HIT, geom.r_in - 4.0)
-            r_max = geom.r_out + 14.0
+            r_min = max(inner_hit, geom.r_in - 4.0 * s)
+            r_max = geom.r_out + 14.0 * s
             if r_min <= dist <= r_max:
                 delta = ((angle_deg - geom.mid_cw_deg + 180.0) % 360.0) - 180.0
                 if abs(delta) <= (geom.span_deg / 2.0) + 3.0:
@@ -1321,6 +1663,7 @@ class DonutOverlay(QWidget):
         """Return index of fanned-out branch petal at local (x, y), or None."""
         if not (self._branch_open or self._branch_progress > 0.12):
             return None
+        s = self._size_scale
         cx, cy = self._core_center()
         dx = float(x) - cx
         dy = float(y) - cy
@@ -1329,13 +1672,53 @@ class DonutOverlay(QWidget):
 
         _, branches, _ = self._compute_petal_geometries()
         for b_geom in branches:
-            r_min = b_geom.r_in - 4.0
-            r_max = b_geom.r_out + 12.0
+            r_min = b_geom.r_in - 4.0 * s
+            r_max = b_geom.r_out + 12.0 * s
             if r_min <= dist <= r_max:
                 delta = ((angle_deg - b_geom.mid_cw_deg + 180.0) % 360.0) - 180.0
                 if abs(delta) <= (b_geom.span_deg / 2.0) + 3.0:
                     return b_geom.index
         return None
+
+    def action_wing_at_point(self, x: float, y: float) -> Optional[int]:
+        """Return index of compact radial action wing at local coordinates (x, y), or None."""
+        if not self._action_wings:
+            return None
+        s = self._size_scale
+        cx, cy = self._core_center()
+        dx = float(x) - cx
+        dy = float(y) - cy
+        dist = math.hypot(dx, dy)
+        inner_hit = self._radial_inner_hit_px() - 2.0 * s
+        if dist < inner_hit:
+            return None
+
+        angle_deg = (math.degrees(math.atan2(dy, dx)) + 90.0) % 360.0
+        wings, _, _ = self._compute_action_wing_geometries()
+        for w_geom in wings:
+            r_min = max(inner_hit, w_geom.r_in - 6.0 * s)
+            r_max = w_geom.r_out + 14.0 * s
+            if r_min <= dist <= r_max:
+                delta = ((angle_deg - w_geom.mid_cw_deg + 180.0) % 360.0) - 180.0
+                if abs(delta) <= (w_geom.span_deg / 2.0) + 4.0:
+                    return w_geom.index
+        return None
+
+    def select_action_wing_at(self, x: float, y: float) -> Optional[ActionWing]:
+        """Update hovered radial action wing and reveal its label in the donut center."""
+        idx = self.action_wing_at_point(x, y)
+        changed = idx != self._hovered_action_index
+        self._hovered_action_index = idx
+        if idx is not None and 0 <= idx < len(self._action_wings):
+            wing = self._action_wings[idx]
+            self._status_title = wing.label
+            self._status_subtitle = wing.subtitle
+        else:
+            self._status_title = "Actions"
+            self._status_subtitle = "Drag past to move"
+        if changed:
+            self.update()
+        return self.hovered_action_wing
 
     def select_segment_at(self, x: float, y: float) -> Optional[RadialSegment]:
         """Update hovered radial segment, branch choice, or center cancel state."""
@@ -1433,7 +1816,6 @@ class DonutOverlay(QWidget):
         custom_seg = self._branch_segments[1]
         override = custom_seg.to_drop_override()
         if paths:
-            self._manual_pinned = False
             self.set_compressing(5, custom_seg.label)
             self.files_dropped_with_override.emit(paths, override)
             self.files_dropped.emit(paths)
@@ -1483,7 +1865,10 @@ class DonutOverlay(QWidget):
             )
         else:
             if pending_paths:
-                self.hide_overlay()
+                if self._manual_pinned:
+                    self._cancel_drag_keeping_summoned()
+                else:
+                    self.hide_overlay()
 
     def _prompt_custom_target_for_drop(self) -> None:
         paths = list(self._pending_custom_paths)
@@ -1528,6 +1913,15 @@ class DonutOverlay(QWidget):
             event.accept()
             return
 
+        if (
+            self._core_drag_pressing
+            and not self._drag_active
+            and self._state in (DonutState.SUMMONED, DonutState.HOVER_READY)
+        ):
+            self._update_core_drag_at_global_pos(event.globalPos())
+            event.accept()
+            return
+
         # Never expand radial target options on casual cursor hover; only respond when
         # a file drag session is actively in progress.
         if self._state in (DonutState.SUMMONED, DonutState.HOVER_READY):
@@ -1535,9 +1929,10 @@ class DonutOverlay(QWidget):
                 pos = event.pos()
                 cx, cy = self._core_center()
                 dist = math.hypot(pos.x() - cx, pos.y() - cy)
-                if dist >= self._RADIAL_INNER_HIT and self._radial_progress < 0.05:
+                inner_hit = self._radial_inner_hit_px()
+                if dist >= inner_hit and self._radial_progress < 0.05:
                     self.expand_radial_ring()
-                if self._radial_progress > 0.1 or dist >= self._RADIAL_INNER_HIT:
+                if self._radial_progress > 0.1 or dist >= inner_hit:
                     self.select_segment_at(pos.x(), pos.y())
             elif self._radial_progress > 0.0 or self._branch_open or self._hovered_segment_index is not None:
                 self.collapse_radial_ring()
@@ -1546,9 +1941,22 @@ class DonutOverlay(QWidget):
                 self.update()
         super().mouseMoveEvent(event)
 
+    def _clear_core_drag_state(self) -> None:
+        self._core_drag_pressing = False
+        self._core_drag_press_pos = None
+        self._core_drag_mouse_confirmed_down = False
+        self._action_drag_active = False
+        self._hovered_action_index = None
+        self._action_hover_weights = [0.0] * len(self._action_wings)
+        if QWidget.mouseGrabber() is self and not self._repositioning:
+            self.releaseMouse()
+
     def _clear_reposition_state(self) -> None:
         self._repositioning = False
         self._reposition_center_offset = None
+        self._reposition_offset_fx = 0.0
+        self._reposition_offset_fy = 0.0
+        self._reposition_ease_to_center = False
         self._reposition_mouse_confirmed_down = False
         self._last_left_press_time = None
         self._last_left_release_time = None
@@ -1566,10 +1974,11 @@ class DonutOverlay(QWidget):
         """Compute clamped window origin (wx, wy) and local core offset (ox, oy).
 
         Keeps the QWidget window within the screen's availableGeometry() while
-        allowing the donut core itself to sit within _CORE_EDGE_MARGIN of any
+        allowing the donut core itself to sit within _core_edge_margin_px() of any
         screen edge or corner.
         """
-        half = self._CANVAS_SIZE / 2.0
+        canvas_px = float(self.width())
+        half = canvas_px / 2.0
         screen = (
             QApplication.screenAt(QPoint(int(round(gx)), int(round(gy))))
             or QApplication.primaryScreen()
@@ -1583,12 +1992,12 @@ class DonutOverlay(QWidget):
         g_right = float(geom.left() + geom.width())
         g_bottom = float(geom.top() + geom.height())
 
-        margin = self._CORE_EDGE_MARGIN
+        margin = self._core_edge_margin_px()
         clamped_gx = max(g_left + margin, min(g_right - margin, gx))
         clamped_gy = max(g_top + margin, min(g_bottom - margin, gy))
 
-        max_wx = max(g_left, g_right - float(self._CANVAS_SIZE))
-        max_wy = max(g_top, g_bottom - float(self._CANVAS_SIZE))
+        max_wx = max(g_left, g_right - canvas_px)
+        max_wy = max(g_top, g_bottom - canvas_px)
         wx = max(g_left, min(max_wx, clamped_gx - half))
         wy = max(g_top, min(max_wy, clamped_gy - half))
 
@@ -1598,9 +2007,15 @@ class DonutOverlay(QWidget):
 
     def _move_for_reposition(self, global_x: int, global_y: int) -> None:
         """Move the donut to follow the pointer smoothly, including near screen edges."""
-        offset = self._reposition_center_offset or QPoint(0, 0)
-        target_gx = float(global_x - offset.x())
-        target_gy = float(global_y - offset.y())
+        if self._reposition_ease_to_center:
+            ox_off = self._reposition_offset_fx
+            oy_off = self._reposition_offset_fy
+        else:
+            offset = self._reposition_center_offset or QPoint(0, 0)
+            ox_off = float(offset.x())
+            oy_off = float(offset.y())
+        target_gx = float(global_x) - ox_off
+        target_gy = float(global_y) - oy_off
         wx, wy, ox, oy = self._layout_for_screen_center(target_gx, target_gy)
         self._pos_x = wx
         self._pos_y = wy
@@ -1618,6 +2033,7 @@ class DonutOverlay(QWidget):
         """Complete repositioning, restore idle labels, and emit the saved position."""
         placed = self._placed_pos
         self._clear_reposition_state()
+        self._clear_core_drag_state()
         self._status_title = "SMOL"
         self._status_subtitle = "Drop file"
         self._update_hit_mask(force=True)
@@ -1633,13 +2049,13 @@ class DonutOverlay(QWidget):
         if self._last_left_press_time is None or self._last_left_press_pos is None:
             return False
         now = time.monotonic()
-        # Generous human-paced two-click timing window so normal double-clicks
-        # and tap-pause-hold gestures reliably start dragging on the 2nd click.
-        press_interval_s = max(1.25, (QApplication.doubleClickInterval() * 2.8) / 1000.0)
+        # Generous human-paced two-click timing window & spatial buffer so normal
+        # human clicks and tap-pause-hold gestures reliably start dragging on click 2.
+        press_interval_s = max(2.2, (QApplication.doubleClickInterval() * 4.5) / 1000.0)
         within_press = (now - self._last_left_press_time) <= press_interval_s
         within_release = False
         if self._last_left_release_time is not None:
-            release_interval_s = max(0.95, (QApplication.doubleClickInterval() * 2.2) / 1000.0)
+            release_interval_s = max(1.8, (QApplication.doubleClickInterval() * 4.0) / 1000.0)
             within_release = (now - self._last_left_release_time) <= release_interval_s
         if not (within_press or within_release):
             return False
@@ -1655,7 +2071,8 @@ class DonutOverlay(QWidget):
                 gpos.x() - self._last_left_release_pos.x(),
                 gpos.y() - self._last_left_release_pos.y(),
             )
-        return min(d_press, d_release) <= 72.0 or self._is_in_core_hit(event.pos())
+        move_tol = max(110.0, self._core_mask_radius_px() * 2.0)
+        return min(d_press, d_release) <= move_tol or self._is_in_core_hit(event.pos())
 
     def _compute_center_offset(self, global_pos: QPoint) -> QPoint:
         cx, cy = self._core_center()
@@ -1666,9 +2083,15 @@ class DonutOverlay(QWidget):
         )
         return global_pos - core_global
 
-    def _begin_reposition(self, event) -> None:
+    def _begin_reposition(self, event, ease_to_center: bool = False) -> None:
+        self._clear_core_drag_state()
+        self.collapse_action_wings()
         self._repositioning = True
-        self._reposition_center_offset = self._compute_center_offset(event.globalPos())
+        offset = self._compute_center_offset(event.globalPos())
+        self._reposition_center_offset = offset
+        self._reposition_offset_fx = float(offset.x())
+        self._reposition_offset_fy = float(offset.y())
+        self._reposition_ease_to_center = ease_to_center
         self._reposition_mouse_confirmed_down = False
         self._last_left_press_time = None
         self._last_left_release_time = None
@@ -1680,6 +2103,102 @@ class DonutOverlay(QWidget):
         self.setCursor(Qt.ClosedHandCursor)
         self.update()
         event.accept()
+
+    def _begin_reposition_from_drag(self, global_pos: QPoint) -> None:
+        """Transition smoothly from action-wing drag into repositioning on the same gesture."""
+        self._clear_core_drag_state()
+        self.collapse_action_wings()
+        self._repositioning = True
+        offset = self._compute_center_offset(global_pos)
+        self._reposition_center_offset = offset
+        self._reposition_offset_fx = float(offset.x())
+        self._reposition_offset_fy = float(offset.y())
+        self._reposition_ease_to_center = True
+        self._reposition_mouse_confirmed_down = self._is_dragging_with_mouse()
+        self._last_left_press_time = None
+        self._last_left_release_time = None
+        self._last_left_press_pos = None
+        self._last_left_release_pos = None
+        self._manual_pinned = True
+        self._status_title = "Move"
+        self._status_subtitle = "Release to place"
+        self.setCursor(Qt.ClosedHandCursor)
+        self._move_for_reposition(global_pos.x(), global_pos.y())
+
+    def _update_core_drag_at_global_pos(self, global_pos: QPoint) -> None:
+        """Update compact action wings or hand off to repositioning when dragged past wings."""
+        if not self._core_drag_pressing or self._core_drag_press_pos is None:
+            return
+        drag_dist = math.hypot(
+            float(global_pos.x() - self._core_drag_press_pos.x()),
+            float(global_pos.y() - self._core_drag_press_pos.y()),
+        )
+        if not self._action_drag_active:
+            if drag_dist < self._ACTION_DRAG_START_PX:
+                return
+            self._action_drag_active = True
+            self._status_title = "Actions"
+            self._status_subtitle = "Drag past to move"
+            self.expand_action_wings()
+
+        top_left = self.frameGeometry().topLeft()
+        lx = float(global_pos.x() - top_left.x())
+        ly = float(global_pos.y() - top_left.y())
+        cx, cy = self._core_center()
+        dist = math.hypot(lx - cx, ly - cy)
+        _, _, full_wing_r = self._compute_action_wing_geometries()
+        handoff_dist = max(self._action_reposition_handoff_px(), full_wing_r + self._ACTION_REPOSITION_PAD * self._size_scale)
+
+        if dist > handoff_dist:
+            self._begin_reposition_from_drag(global_pos)
+            return
+
+        self.select_action_wing_at(lx, ly)
+
+    def _execute_action_wing(self, wing: ActionWing) -> None:
+        if wing.key == "hide":
+            self.hide_overlay()
+        elif wing.key == "settings":
+            self._status_title = "SMOL"
+            self._status_subtitle = "Drop file"
+            self.update()
+            self.settings_requested.emit()
+        elif wing.key == "quit":
+            self.quit_requested.emit()
+
+    def _finish_core_drag(self, global_pos: Optional[QPoint] = None) -> None:
+        """Finish core drag: run selected action wing, or record 1st click if no drag occurred."""
+        was_action_active = self._action_drag_active
+        chosen: Optional[ActionWing] = None
+        if was_action_active:
+            if global_pos is not None:
+                top_left = self.frameGeometry().topLeft()
+                chosen = self.select_action_wing_at(
+                    float(global_pos.x() - top_left.x()),
+                    float(global_pos.y() - top_left.y()),
+                )
+            else:
+                chosen = self.hovered_action_wing
+
+        self._clear_core_drag_state()
+        self.collapse_action_wings()
+
+        if was_action_active:
+            self._last_left_press_time = None
+            self._last_left_release_time = None
+            self._last_left_press_pos = None
+            self._last_left_release_pos = None
+            if chosen is not None:
+                self._execute_action_wing(chosen)
+                return
+            self._status_title = "SMOL"
+            self._status_subtitle = "Drop file"
+            self.update()
+            return
+
+        if self._last_left_press_time is not None:
+            self._last_left_release_time = time.monotonic()
+            self._last_left_release_pos = global_pos or QCursor.pos()
 
     def mouseDoubleClickEvent(self, event) -> None:
         if self._repositioning and event.button() == Qt.LeftButton:
@@ -1698,7 +2217,10 @@ class DonutOverlay(QWidget):
     def mousePressEvent(self, event) -> None:
         if self._repositioning and event.button() == Qt.LeftButton:
             if self._reposition_center_offset is None:
-                self._reposition_center_offset = self._compute_center_offset(event.globalPos())
+                offset = self._compute_center_offset(event.globalPos())
+                self._reposition_center_offset = offset
+                self._reposition_offset_fx = float(offset.x())
+                self._reposition_offset_fy = float(offset.y())
             event.accept()
             return
 
@@ -1717,6 +2239,11 @@ class DonutOverlay(QWidget):
             self._last_left_release_time = None
             self._last_left_press_pos = event.globalPos()
             self._last_left_release_pos = None
+            self._core_drag_pressing = True
+            self._core_drag_press_pos = event.globalPos()
+            self._core_drag_mouse_confirmed_down = False
+            self._action_drag_active = False
+            self._hovered_action_index = None
             event.accept()
             return
 
@@ -1742,15 +2269,17 @@ class DonutOverlay(QWidget):
         if (
             event.button() == Qt.LeftButton
             and not self._drag_active
-            and self._last_left_press_time is not None
+            and (self._core_drag_pressing or self._action_drag_active or self._last_left_press_time is not None)
         ):
-            self._last_left_release_time = time.monotonic()
-            self._last_left_release_pos = event.globalPos()
+            self._finish_core_drag(event.globalPos())
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
     def leaveEvent(self, event) -> None:
+        if self._repositioning or self._core_drag_pressing or self._action_drag_active:
+            super().leaveEvent(event)
+            return
         if self._state in (DonutState.SUMMONED, DonutState.HOVER_READY):
             if self._radial_progress > 0.0 or self._branch_open or self._hovered_segment_index is not None:
                 self.collapse_radial_ring()
@@ -1770,7 +2299,10 @@ class DonutOverlay(QWidget):
             self._dismiss_anim.stop()
             self.setWindowOpacity(1.0)
             self._hide_timer.stop()
+            self._clear_core_drag_state()
             self._clear_reposition_state()
+            self._action_anim.stop()
+            self._action_progress = 0.0
             self._drag_active = True
             self._locked_during_hover = True
             self._hover_count = len(paths)
@@ -1830,7 +2362,10 @@ class DonutOverlay(QWidget):
         event.acceptProposedAction()
 
         if is_center or chosen_seg is None:
-            self.cancel_and_dismiss()
+            if self._manual_pinned:
+                self._cancel_drag_keeping_summoned()
+            else:
+                self.cancel_and_dismiss()
             return
 
         if chosen_seg is not None and chosen_seg.is_custom and (
@@ -1838,7 +2373,6 @@ class DonutOverlay(QWidget):
         ):
             self._pending_custom_paths = paths
             self._awaiting_custom_input = True
-            self._manual_pinned = False
             self.custom_prompt_started.emit()
             self.collapse_radial_ring()
             self._status_title = "Custom"
@@ -1848,7 +2382,6 @@ class DonutOverlay(QWidget):
             return
 
         drop_override = chosen_seg.to_drop_override() if chosen_seg is not None else None
-        self._manual_pinned = False
         label = (
             f"{chosen_seg.label}"
             if chosen_seg is not None
@@ -1888,22 +2421,23 @@ class DonutOverlay(QWidget):
         return bool(QApplication.mouseButtons() & Qt.LeftButton)
 
     def _clamp_window_origin(self, tx: float, ty: float) -> Tuple[float, float]:
-        half = self._CANVAS_SIZE / 2.0
+        canvas_px = float(self.width())
+        half = canvas_px / 2.0
         screen = (
             QApplication.screenAt(QPoint(int(round(tx + half)), int(round(ty + half))))
             or QApplication.primaryScreen()
         )
         if screen is not None:
             geom = screen.availableGeometry()
-            max_x = max(float(geom.left()), float(geom.left() + geom.width() - self._CANVAS_SIZE))
-            max_y = max(float(geom.top()), float(geom.top() + geom.height() - self._CANVAS_SIZE))
+            max_x = max(float(geom.left()), float(geom.left() + geom.width() - canvas_px))
+            max_y = max(float(geom.top()), float(geom.top() + geom.height() - canvas_px))
             tx = max(float(geom.left()), min(max_x, tx))
             ty = max(float(geom.top()), min(max_y, ty))
         return tx, ty
 
     def _target_window_origin(self) -> Tuple[float, float]:
         cx, cy = self._query_cursor()
-        half = self._CANVAS_SIZE / 2.0
+        half = self.width() / 2.0
         return self._clamp_window_origin(cx - half, cy - half)
 
     def _snap_to_cursor(self, initial: bool = False) -> None:
@@ -1911,10 +2445,12 @@ class DonutOverlay(QWidget):
         if initial or self._pos_x is None or self._pos_y is None:
             self._pos_x = tx
             self._pos_y = ty
+            self._core_offset_x = 0.0
+            self._core_offset_y = 0.0
         else:
             # Keep the summoned window steady inside the core hit zone so OS Xdnd / OLE
             # drop target detection triggers immediately on pointer movement.
-            if math.hypot(tx - self._pos_x, ty - self._pos_y) <= 28.0:
+            if math.hypot(tx - self._pos_x, ty - self._pos_y) <= (28.0 * self._size_scale):
                 return
             self._pos_x += (tx - self._pos_x) * 0.45
             self._pos_y += (ty - self._pos_y) * 0.45
@@ -1945,6 +2481,11 @@ class DonutOverlay(QWidget):
             cur_w = self._branch_hover_weights[idx]
             self._branch_hover_weights[idx] = cur_w + (target_w - cur_w) * hover_alpha
 
+        for idx in range(len(self._action_hover_weights)):
+            target_w = 1.0 if idx == self._hovered_action_index else 0.0
+            cur_w = self._action_hover_weights[idx]
+            self._action_hover_weights[idx] = cur_w + (target_w - cur_w) * hover_alpha
+
         center_target_w = (
             1.0
             if (self._state == DonutState.HOVER_READY and self._center_cancel_hovered)
@@ -1953,19 +2494,35 @@ class DonutOverlay(QWidget):
         self._center_cancel_weight += (center_target_w - self._center_cancel_weight) * hover_alpha
 
         if self._repositioning:
+            if self._reposition_ease_to_center:
+                ease_alpha = 1.0 - math.exp(-16.0 * dt)
+                self._reposition_offset_fx *= (1.0 - ease_alpha)
+                self._reposition_offset_fy *= (1.0 - ease_alpha)
+                if abs(self._reposition_offset_fx) < 0.5 and abs(self._reposition_offset_fy) < 0.5:
+                    self._reposition_offset_fx = 0.0
+                    self._reposition_offset_fy = 0.0
+                    self._reposition_ease_to_center = False
+                    self._reposition_center_offset = QPoint(0, 0)
             if self._is_dragging_with_mouse():
                 self._reposition_mouse_confirmed_down = True
                 cx, cy = self._query_cursor()
                 self._move_for_reposition(cx, cy)
             elif self._reposition_mouse_confirmed_down:
                 self._finish_reposition()
+        elif self._core_drag_pressing:
+            if self._is_dragging_with_mouse():
+                self._core_drag_mouse_confirmed_down = True
+                cx, cy = self._query_cursor()
+                self._update_core_drag_at_global_pos(QPoint(cx, cy))
+            elif self._core_drag_mouse_confirmed_down:
+                cx, cy = self._query_cursor()
+                self._finish_core_drag(QPoint(cx, cy))
         elif (
             self._state == DonutState.SUMMONED
             and not self._locked_during_hover
             and not self._manual_pinned
             and not self._awaiting_custom_input
             and not self._dismissing
-            and self._placed_pos is None
         ):
             self._snap_to_cursor(initial=False)
 
@@ -2024,8 +2581,9 @@ class DonutOverlay(QWidget):
         cy: Optional[float] = None,
     ) -> InnerTextLayout:
         """Compute inscribed donut text layout so labels like 'Already smol' never clip."""
+        s = self._size_scale
         if inner_radius is None:
-            inner_radius = max(14.0, self._CORE_RADIUS - self._CORE_THICKNESS * 0.45)
+            inner_radius = max(12.0, self._core_radius_px() - self._core_thickness_px() * 0.45)
         if cx is None or cy is None:
             def_cx, def_cy = self._core_center()
             if cx is None:
@@ -2033,42 +2591,43 @@ class DonutOverlay(QWidget):
             if cy is None:
                 cy = def_cy
 
-        r_safe = max(10.0, float(inner_radius) - 2.5)
+        r_safe = max(9.0, float(inner_radius) - 2.5 * s)
         box_w = r_safe * 1.50
         box_h = r_safe * 1.30
         safe_rect = QRectF(cx - box_w / 2.0, cy - box_h / 2.0, box_w, box_h)
 
         has_sub = bool(subtitle)
-        gap = 2.0 if has_sub else 0.0
+        gap = 2.0 * s if has_sub else 0.0
         title_max_h = box_h * 0.67 if has_sub else box_h
+        font_scale = max(0.76, min(1.35, s))
 
         title_font, title_flags, title_bounds = self._fit_text_block(
             title,
             QFont.Bold,
-            max_pt=11.0,
-            min_pt=6.0,
+            max_pt=11.0 * font_scale,
+            min_pt=max(4.5, 6.0 * min(1.0, font_scale)),
             box_w=box_w,
             max_h=title_max_h,
             allow_wrap=True,
         )
-        title_h = min(title_max_h, max(12.0, title_bounds.height() + 1.0))
+        title_h = min(title_max_h, max(10.0 * font_scale, title_bounds.height() + 1.0))
 
         sub_font: Optional[QFont] = None
         sub_rect: Optional[QRectF] = None
         sub_flags = int(Qt.AlignCenter)
         sub_h = 0.0
         if has_sub:
-            sub_max_h = max(10.0, box_h - title_h - gap)
+            sub_max_h = max(8.0 * font_scale, box_h - title_h - gap)
             sub_font, sub_flags, sub_bounds = self._fit_text_block(
                 subtitle,
                 QFont.Medium,
-                max_pt=8.0,
-                min_pt=5.5,
+                max_pt=8.0 * font_scale,
+                min_pt=max(4.5, 5.5 * min(1.0, font_scale)),
                 box_w=box_w,
                 max_h=sub_max_h,
                 allow_wrap=True,
             )
-            sub_h = min(sub_max_h, max(10.0, sub_bounds.height() + 1.0))
+            sub_h = min(sub_max_h, max(8.0 * font_scale, sub_bounds.height() + 1.0))
 
         total_h = title_h + (gap + sub_h if has_sub else 0.0)
         top_y = cy - total_h / 2.0
@@ -2091,6 +2650,8 @@ class DonutOverlay(QWidget):
         if self._radial_progress <= 0.02 or not self._segments:
             return
 
+        s = self._size_scale
+        font_scale = max(0.75, min(1.30, s))
         p_alpha = max(0.0, min(1.0, self._radial_progress))
         primaries, branches, _ = self._compute_petal_geometries()
 
@@ -2102,8 +2663,8 @@ class DonutOverlay(QWidget):
                 if idx < len(self._segment_hover_weights)
                 else 0.0
             )
-            r_in = geom.r_in + 2.0 * hover_w
-            r_out = geom.r_out + 9.0 * hover_w
+            r_in = geom.r_in + (2.0 * s) * hover_w
+            r_out = geom.r_out + (9.0 * s) * hover_w
 
             start_cw_deg = geom.start_cw_deg
             arc_span = geom.span_deg
@@ -2148,18 +2709,24 @@ class DonutOverlay(QWidget):
                 ly = cy + label_r * math.sin(mid_rad)
                 text_alpha = int(min(255, max(0, (p_alpha - 0.30) / 0.70 * 255)))
                 painter.setPen(QColor(248, 250, 252, text_alpha))
-                compact_pt = 6.5 if arc_span < 34.0 else 7.5
+                compact_pt = (6.5 if arc_span < 34.0 else 7.5) * font_scale
                 if seg.has_branch:
-                    painter.setFont(QFont("Inter", int(round(compact_pt)), QFont.Bold))
-                    txt_rect = QRectF(lx - 32.0, ly - 15.0, 64.0, 30.0)
+                    f = QFont("Inter")
+                    f.setPointSizeF(compact_pt)
+                    f.setWeight(QFont.Bold)
+                    painter.setFont(f)
+                    txt_rect = QRectF(lx - 32.0 * s, ly - 15.0 * s, 64.0 * s, 30.0 * s)
                     painter.drawText(
                         txt_rect,
                         Qt.AlignCenter | Qt.TextWordWrap,
                         "Smallest\n/ Custom",
                     )
                 else:
-                    painter.setFont(QFont("Inter", 7 if arc_span < 34.0 else 8, QFont.Bold))
-                    txt_rect = QRectF(lx - 30.0, ly - 10.0, 60.0, 20.0)
+                    f = QFont("Inter")
+                    f.setPointSizeF((7.0 if arc_span < 34.0 else 8.0) * font_scale)
+                    f.setWeight(QFont.Bold)
+                    painter.setFont(f)
+                    txt_rect = QRectF(lx - 30.0 * s, ly - 10.0 * s, 60.0 * s, 20.0 * s)
                     painter.drawText(txt_rect, Qt.AlignCenter, seg.label)
 
         # Render animated sub-ring branch petals fanning out from Smallest / Custom
@@ -2173,8 +2740,8 @@ class DonutOverlay(QWidget):
                     if b_idx < len(self._branch_hover_weights)
                     else 0.0
                 )
-                r_in = b_geom.r_in + 2.0 * hover_w
-                r_out = b_geom.r_out + 8.0 * hover_w
+                r_in = b_geom.r_in + (2.0 * s) * hover_w
+                r_out = b_geom.r_out + (8.0 * s) * hover_w
                 start_cw = b_geom.start_cw_deg
                 sub_span = b_geom.span_deg
                 mid_cw = b_geom.mid_cw_deg
@@ -2218,30 +2785,207 @@ class DonutOverlay(QWidget):
                     text_alpha = int(min(255, max(0, (b_alpha - 0.30) / 0.70 * 255)))
                     painter.setPen(QColor(248, 250, 252, text_alpha))
                     if b_seg.key == "custom_edit":
-                        painter.setFont(QFont("Inter", 7, QFont.Bold))
+                        pt = 7.0 * font_scale
                         display_txt = "New Size…"
                     elif b_seg.is_custom and self._custom_configured:
-                        painter.setFont(QFont("Inter", 8, QFont.Bold))
+                        pt = 8.0 * font_scale
                         display_txt = f"Custom\n{_format_target_label(self._custom_target_bytes)}"
                     elif b_seg.is_custom:
-                        painter.setFont(QFont("Inter", 8, QFont.Bold))
+                        pt = 8.0 * font_scale
                         display_txt = "Custom\n(Set…)"
                     else:
-                        painter.setFont(QFont("Inter", 8, QFont.Bold))
+                        pt = 8.0 * font_scale
                         display_txt = b_seg.label
-                    txt_rect = QRectF(lx - 36.0, ly - 15.0, 72.0, 30.0)
+                    f = QFont("Inter")
+                    f.setPointSizeF(pt)
+                    f.setWeight(QFont.Bold)
+                    painter.setFont(f)
+                    txt_rect = QRectF(lx - 36.0 * s, ly - 15.0 * s, 72.0 * s, 30.0 * s)
                     painter.drawText(txt_rect, Qt.AlignCenter | Qt.TextWordWrap, display_txt)
 
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setRenderHint(QPainter.TextAntialiasing, True)
+    @staticmethod
+    def _paint_action_wing_icon(
+        painter: QPainter,
+        key: str,
+        ix: float,
+        iy: float,
+        icon_r: float,
+        color: QColor,
+    ) -> None:
+        """Render crisp vector-drawn icons (Settings gear, Hide eye-slash, Quit power)."""
+        painter.save()
+        pen = QPen(color, max(1.4, icon_r * 0.19), Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
 
-        cx, cy = self._core_center()
+        if key == "settings":
+            # Gear outer ring + 6 radial teeth + center axle hole
+            ring_r = icon_r * 0.56
+            tooth_r_in = icon_r * 0.62
+            tooth_r_out = icon_r * 0.92
+            painter.drawEllipse(QPointF(ix, iy), ring_r, ring_r)
+            painter.drawEllipse(QPointF(ix, iy), icon_r * 0.22, icon_r * 0.22)
+            for i in range(6):
+                ang = math.radians(i * 60.0)
+                painter.drawLine(
+                    QPointF(ix + tooth_r_in * math.cos(ang), iy + tooth_r_in * math.sin(ang)),
+                    QPointF(ix + tooth_r_out * math.cos(ang), iy + tooth_r_out * math.sin(ang)),
+                )
+        elif key == "hide":
+            # Eye outline + pupil + diagonal slash
+            ew = icon_r * 0.95
+            eh = icon_r * 0.62
+            eye_path = QPainterPath()
+            eye_path.moveTo(ix - ew, iy)
+            eye_path.quadTo(ix, iy - eh * 1.45, ix + ew, iy)
+            eye_path.quadTo(ix, iy + eh * 1.45, ix - ew, iy)
+            painter.drawPath(eye_path)
+            painter.drawEllipse(QPointF(ix, iy), icon_r * 0.24, icon_r * 0.24)
+            painter.drawLine(
+                QPointF(ix - icon_r * 0.78, iy + icon_r * 0.72),
+                QPointF(ix + icon_r * 0.78, iy - icon_r * 0.72),
+            )
+        else:
+            # Quit / power symbol: open top arc + vertical stem
+            arc_r = icon_r * 0.72
+            arc_rect = QRectF(ix - arc_r, iy - arc_r + icon_r * 0.08, arc_r * 2.0, arc_r * 2.0)
+            painter.drawArc(arc_rect, 128 * 16, 284 * 16)
+            painter.drawLine(
+                QPointF(ix, iy - icon_r * 0.88),
+                QPointF(ix, iy - icon_r * 0.05),
+            )
+
+        painter.restore()
+
+    def _paint_action_wings(self, painter: QPainter, cx: float, cy: float) -> None:
+        """Render compact icon-only action wings; reveal action labels on hover."""
+        if self._action_progress <= 0.02 or not self._action_wings:
+            return
+
+        s = self._size_scale
+        font_scale = max(0.76, min(1.30, s))
+        a_alpha = max(0.0, min(1.0, self._action_progress))
+        wings, _, _ = self._compute_action_wing_geometries()
+
+        hovered_label_info: Optional[Tuple[float, float, str, bool]] = None
+
+        for w_geom in wings:
+            idx = w_geom.index
+            wing = w_geom.wing
+            hover_w = (
+                self._action_hover_weights[idx]
+                if idx < len(self._action_hover_weights)
+                else 0.0
+            )
+            r_in = w_geom.r_in + (2.0 * s) * hover_w
+            r_out = w_geom.r_out + (7.0 * s) * hover_w
+
+            start_cw_deg = w_geom.start_cw_deg
+            arc_span = w_geom.span_deg
+            mid_cw_deg = w_geom.mid_cw_deg
+            qt_start_ccw = 90.0 - start_cw_deg
+
+            outer_rect = QRectF(cx - r_out, cy - r_out, r_out * 2.0, r_out * 2.0)
+            inner_rect = QRectF(cx - r_in, cy - r_in, r_in * 2.0, r_in * 2.0)
+
+            path = QPainterPath()
+            start_rad = math.radians(start_cw_deg - 90.0)
+            path.moveTo(cx + r_in * math.cos(start_rad), cy + r_in * math.sin(start_rad))
+            path.arcTo(outer_rect, qt_start_ccw, -arc_span)
+            path.arcTo(inner_rect, qt_start_ccw - arc_span, arc_span)
+            path.closeSubpath()
+
+            alpha_bg = int(round((192 + 52 * hover_w) * a_alpha))
+            is_quit = wing.key == "quit"
+            if hover_w > 0.15:
+                if is_quit:
+                    fill_color = QColor(
+                        int(48 + 125 * hover_w),
+                        int(24 + 20 * hover_w),
+                        int(34 + 34 * hover_w),
+                        alpha_bg,
+                    )
+                    border_color = QColor(251, 113, 133, int(240 * a_alpha))
+                else:
+                    fill_color = QColor(
+                        int(32 + 60 * hover_w),
+                        int(40 + 62 * hover_w),
+                        int(68 + 168 * hover_w),
+                        alpha_bg,
+                    )
+                    border_color = QColor(129, 140, 248, int(238 * a_alpha))
+            else:
+                fill_color = QColor(24, 26, 38, alpha_bg)
+                border_color = (
+                    QColor(244, 63, 94, int(145 * a_alpha))
+                    if is_quit
+                    else QColor(99, 102, 241, int(145 * a_alpha))
+                )
+
+            painter.setPen(QPen(border_color, 1.5 + hover_w * 0.9))
+            painter.setBrush(fill_color)
+            painter.drawPath(path)
+
+            if a_alpha > 0.25:
+                icon_r_dist = (r_in + r_out) / 2.0
+                mid_rad = math.radians(mid_cw_deg - 90.0)
+                ix = cx + icon_r_dist * math.cos(mid_rad)
+                iy = cy + icon_r_dist * math.sin(mid_rad)
+                icon_alpha = int(min(255, max(0, (a_alpha - 0.25) / 0.75 * 255)))
+                icon_col = (
+                    QColor(255, 228, 230, icon_alpha)
+                    if (is_quit and hover_w > 0.15)
+                    else QColor(248, 250, 252, icon_alpha)
+                )
+                self._paint_action_wing_icon(
+                    painter,
+                    wing.key,
+                    ix,
+                    iy,
+                    icon_r=max(6.5, min(10.5 * s, (r_out - r_in) * 0.28)),
+                    color=icon_col,
+                )
+                if idx == self._hovered_action_index and a_alpha > 0.45:
+                    pill_dist = r_out + 16.0 * s
+                    px = cx + pill_dist * math.cos(mid_rad)
+                    py = cy + pill_dist * math.sin(mid_rad)
+                    hovered_label_info = (px, py, wing.label, is_quit)
+
+        # Only reveal the action text badge when dragging onto/over a wing
+        if hovered_label_info is not None:
+            px, py, label_txt, is_quit = hovered_label_info
+            f = QFont("Inter")
+            f.setPointSizeF(8.0 * font_scale)
+            f.setWeight(QFont.Bold)
+            painter.setFont(f)
+            fm = QFontMetricsF(f)
+            tw = fm.horizontalAdvance(label_txt) + 16.0 * s
+            th = fm.height() + 8.0 * s
+            pill_rect = QRectF(px - tw / 2.0, py - th / 2.0, tw, th)
+            painter.setPen(
+                QPen(
+                    QColor(251, 113, 133, 230) if is_quit else QColor(129, 140, 248, 230),
+                    1.2,
+                )
+            )
+            painter.setBrush(QColor(18, 20, 30, 235))
+            painter.drawRoundedRect(pill_rect, th / 2.0, th / 2.0)
+            painter.setPen(QColor(248, 250, 252, 248))
+            painter.drawText(pill_rect, Qt.AlignCenter, label_txt)
+
+    def render_overlay_contents(
+        self,
+        painter: QPainter,
+        cx: float,
+        cy: float,
+        include_hit_backing: bool = True,
+    ) -> None:
+        """Render the complete donut, optional size/action wings, and inner status text."""
+        s = self._size_scale
 
         # Subtle alpha=1 backing only over active/visible petals when drag-expanded
         # (never over empty outer space when collapsed).
-        if self._state in (DonutState.SUMMONED, DonutState.HOVER_READY):
+        if include_hit_backing and self._state in (DonutState.SUMMONED, DonutState.HOVER_READY):
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(0, 0, 0, 1))
             if self._drag_active or self._radial_progress > 0.03:
@@ -2251,8 +2995,8 @@ class DonutOverlay(QWidget):
                         self._sector_polygon(
                             cx,
                             cy,
-                            max(44.0, geom.r_in - 6.0),
-                            geom.r_out + 10.0,
+                            max(44.0 * s, geom.r_in - 6.0 * s),
+                            geom.r_out + 10.0 * s,
                             geom.start_cw_deg,
                             geom.span_deg,
                             pad_deg=3.0,
@@ -2264,25 +3008,41 @@ class DonutOverlay(QWidget):
                             self._sector_polygon(
                                 cx,
                                 cy,
-                                max(44.0, b_geom.r_in - 8.0),
-                                b_geom.r_out + 10.0,
+                                max(44.0 * s, b_geom.r_in - 8.0 * s),
+                                b_geom.r_out + 10.0 * s,
                                 b_geom.start_cw_deg,
                                 b_geom.span_deg,
                                 pad_deg=3.0,
                             )
                         )
+            elif self._action_drag_active or self._action_progress > 0.03:
+                wings, _, _ = self._compute_action_wing_geometries()
+                for w_geom in wings:
+                    painter.drawPolygon(
+                        self._sector_polygon(
+                            cx,
+                            cy,
+                            max(44.0 * s, w_geom.r_in - 6.0 * s),
+                            w_geom.r_out + 10.0 * s,
+                            w_geom.start_cw_deg,
+                            w_geom.span_deg,
+                            pad_deg=3.0,
+                        )
+                    )
             else:
-                painter.drawEllipse(QPointF(cx, cy), self._CORE_MASK_RADIUS, self._CORE_MASK_RADIUS)
+                mask_r = self._core_mask_radius_px()
+                painter.drawEllipse(QPointF(cx, cy), mask_r, mask_r)
 
-        # Draw outer radial target-size petals first so center ring overlaps cleanly
+        # Draw outer radial petals / action wings first so center ring overlaps cleanly
         self._paint_radial_petals(painter, cx, cy)
+        self._paint_action_wings(painter, cx, cy)
 
         pulse = 0.0
         if self._state in (DonutState.SUMMONED, DonutState.COMPRESSING):
-            pulse = math.sin(self._phase * 1.4) * 1.8
+            pulse = math.sin(self._phase * 1.4) * (1.8 * s)
 
-        base_radius = self._CORE_RADIUS * self._scale_current + pulse
-        ring_thickness = self._CORE_THICKNESS * self._scale_current
+        base_radius = self._core_radius_px() * self._scale_current + pulse
+        ring_thickness = self._core_thickness_px() * self._scale_current
 
         cancel_w = 0.0
         if self._state == DonutState.HOVER_READY:
@@ -2356,12 +3116,12 @@ class DonutOverlay(QWidget):
         painter.setBrush(glow_color)
         painter.drawEllipse(QPointF(cx, cy), halo_radius, halo_radius)
 
-        inner_radius = max(14.0, base_radius - ring_thickness * 0.45)
+        inner_radius = max(12.0, base_radius - ring_thickness * 0.45)
         painter.setBrush(center_bg)
         painter.drawEllipse(QPointF(cx, cy), inner_radius, inner_radius)
 
         if self._state == DonutState.HOVER_READY:
-            inner_cue_r = max(10.0, inner_radius - 3.5)
+            inner_cue_r = max(8.0, inner_radius - 3.5 * s)
             if cancel_w > 0.05:
                 cue_pen = QPen(
                     QColor(251, 113, 133, int(round(160 * cancel_w))),
@@ -2410,16 +3170,17 @@ class DonutOverlay(QWidget):
             if self._state == DonutState.HOVER_READY and self._radial_progress < 0.25:
                 dash_pen = QPen(QColor(255, 255, 255, 165), 2.0, Qt.DashLine, Qt.RoundCap)
                 painter.setPen(dash_pen)
-                dash_rect = ring_rect.adjusted(-10, -10, 10, 10)
+                dash_pad = 10.0 * s
+                dash_rect = ring_rect.adjusted(-dash_pad, -dash_pad, dash_pad, dash_pad)
                 painter.drawEllipse(dash_rect)
 
         painter.setPen(text_color)
         if self._state == DonutState.SUCCESS and not self._status_title:
             path = QPainterPath()
-            path.moveTo(cx - 12, cy + 1)
-            path.lineTo(cx - 3, cy + 10)
-            path.lineTo(cx + 13, cy - 8)
-            painter.setPen(QPen(text_color, 3.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            path.moveTo(cx - 12 * s, cy + 1 * s)
+            path.lineTo(cx - 3 * s, cy + 10 * s)
+            path.lineTo(cx + 13 * s, cy - 8 * s)
+            painter.setPen(QPen(text_color, 3.5 * s, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             painter.drawPath(path)
         else:
             layout = self.compute_inner_text_layout(
@@ -2436,3 +3197,10 @@ class DonutOverlay(QWidget):
                 painter.setFont(layout.sub_font)
                 painter.setPen(QColor(text_color.red(), text_color.green(), text_color.blue(), 195))
                 painter.drawText(layout.sub_rect, layout.sub_flags, self._status_subtitle)
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+        cx, cy = self._core_center()
+        self.render_overlay_contents(painter, cx, cy, include_hit_backing=True)

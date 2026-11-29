@@ -25,6 +25,9 @@ TRIGGER_KEYS: List[str] = ["ctrl", "alt", "shift", "super"]
 ACTIVATION_KEYS: List[str] = ["Ctrl", "Alt", "Shift", "Super"]
 
 DEFAULT_DWELL_MS: int = 300
+DEFAULT_DONUT_SCALE: float = 1.0
+MIN_DONUT_SCALE: float = 0.70
+MAX_DONUT_SCALE: float = 1.50
 
 COMPRESSION_MODES: List[str] = ["target_size", "smallest"]
 
@@ -67,6 +70,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "batch_concurrency": 2,
     "donut_position": None,  # Optional [x, y] screen coordinates when user-placed
     "donut_core_offset": None,  # Optional [dx, dy] core offset inside canvas near screen edges
+    "donut_scale": DEFAULT_DONUT_SCALE,  # User-configurable donut size multiplier (0.70 - 1.50)
     "custom_target": deepcopy(DEFAULT_CUSTOM_TARGET),
     "image": deepcopy(DEFAULT_IMAGE_SETTINGS),
     "pdf": deepcopy(DEFAULT_PDF_SETTINGS),
