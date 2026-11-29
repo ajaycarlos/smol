@@ -262,7 +262,9 @@ class DonutOverlay(QWidget):
         self._placed_pos: Optional[Tuple[float, float]] = None
         self._repositioning: bool = False
         self._reposition_drag_offset: Optional[QPoint] = None
+        self._reposition_mouse_confirmed_down: bool = False
         self._last_left_press_time: Optional[float] = None
+        self._last_left_release_time: Optional[float] = None
         self._last_left_press_pos: Optional[QPoint] = None
         self._locked_during_hover = False
 
@@ -898,13 +900,8 @@ class DonutOverlay(QWidget):
 
     def mouseMoveEvent(self, event) -> None:
         if self._repositioning:
-            offset = self._reposition_drag_offset or QPoint(self.width() // 2, self.height() // 2)
-            raw_top_left = event.globalPos() - offset
-            tx, ty = self._clamp_window_origin(float(raw_top_left.x()), float(raw_top_left.y()))
-            self._pos_x = tx
-            self._pos_y = ty
-            self._placed_pos = (tx, ty)
-            self.move(int(round(tx)), int(round(ty)))
+            gpos = event.globalPos()
+            self._move_for_reposition(gpos.x(), gpos.y())
             event.accept()
             return
 
@@ -930,27 +927,62 @@ class DonutOverlay(QWidget):
     def _clear_reposition_state(self) -> None:
         self._repositioning = False
         self._reposition_drag_offset = None
+        self._reposition_mouse_confirmed_down = False
         self._last_left_press_time = None
+        self._last_left_release_time = None
         self._last_left_press_pos = None
         if QWidget.mouseGrabber() is self:
             self.releaseMouse()
         self.unsetCursor()
 
+    def _move_for_reposition(self, global_x: int, global_y: int) -> None:
+        """Move the donut to follow the pointer while keeping the drag grab offset."""
+        offset = self._reposition_drag_offset or QPoint(self.width() // 2, self.height() // 2)
+        raw_top_left_x = float(global_x - offset.x())
+        raw_top_left_y = float(global_y - offset.y())
+        tx, ty = self._clamp_window_origin(raw_top_left_x, raw_top_left_y)
+        self._pos_x = tx
+        self._pos_y = ty
+        self._placed_pos = (tx, ty)
+        ix, iy = int(round(tx)), int(round(ty))
+        if self.x() != ix or self.y() != iy:
+            self.move(ix, iy)
+
+    def _finish_reposition(self) -> None:
+        """Complete repositioning, restore idle labels, and emit the saved position."""
+        placed = self._placed_pos
+        self._clear_reposition_state()
+        self._status_title = "SMOL"
+        self._status_subtitle = "Drop file"
+        self.update()
+        if placed is not None:
+            self.position_changed.emit(
+                int(round(placed[0])),
+                int(round(placed[1])),
+            )
+
     def _is_double_click_press(self, event) -> bool:
-        """Return True if a left press falls within the double-click window of the prior press."""
+        """Return True if a left press falls within the double-click window of the prior click."""
         if self._last_left_press_time is None or self._last_left_press_pos is None:
             return False
-        interval_ms = max(450, QApplication.doubleClickInterval())
-        elapsed = time.monotonic() - self._last_left_press_time
-        if elapsed > (interval_ms / 1000.0):
+        now = time.monotonic()
+        press_interval_s = max(550, QApplication.doubleClickInterval()) / 1000.0
+        within_press = (now - self._last_left_press_time) <= press_interval_s
+        within_release = False
+        if self._last_left_release_time is not None:
+            release_interval_s = max(420, QApplication.doubleClickInterval()) / 1000.0
+            within_release = (now - self._last_left_release_time) <= release_interval_s
+        if not (within_press or within_release):
             return False
         delta = event.globalPos() - self._last_left_press_pos
-        return math.hypot(delta.x(), delta.y()) <= 18.0
+        return math.hypot(delta.x(), delta.y()) <= 24.0
 
     def _begin_reposition(self, event) -> None:
         self._repositioning = True
         self._reposition_drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+        self._reposition_mouse_confirmed_down = False
         self._last_left_press_time = None
+        self._last_left_release_time = None
         self._last_left_press_pos = None
         self._manual_pinned = True
         self._status_title = "Move"
@@ -990,6 +1022,7 @@ class DonutOverlay(QWidget):
                 self._begin_reposition(event)
                 return
             self._last_left_press_time = time.monotonic()
+            self._last_left_release_time = None
             self._last_left_press_pos = event.globalPos()
             event.accept()
             return
@@ -1010,15 +1043,15 @@ class DonutOverlay(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:
         if self._repositioning and event.button() == Qt.LeftButton:
-            self._clear_reposition_state()
-            self._status_title = "SMOL"
-            self._status_subtitle = "Drop file"
-            self.update()
-            if self._placed_pos is not None:
-                self.position_changed.emit(
-                    int(round(self._placed_pos[0])),
-                    int(round(self._placed_pos[1])),
-                )
+            self._finish_reposition()
+            event.accept()
+            return
+        if (
+            event.button() == Qt.LeftButton
+            and not self._drag_active
+            and self._last_left_press_time is not None
+        ):
+            self._last_left_release_time = time.monotonic()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -1205,11 +1238,17 @@ class DonutOverlay(QWidget):
         )
         self._center_cancel_weight += (center_target_w - self._center_cancel_weight) * 0.32
 
-        if (
+        if self._repositioning:
+            if self._is_dragging_with_mouse():
+                self._reposition_mouse_confirmed_down = True
+                cx, cy = self._query_cursor()
+                self._move_for_reposition(cx, cy)
+            elif self._reposition_mouse_confirmed_down:
+                self._finish_reposition()
+        elif (
             self._state == DonutState.SUMMONED
             and not self._locked_during_hover
             and not self._manual_pinned
-            and not self._repositioning
             and self._placed_pos is None
         ):
             self._snap_to_cursor(initial=False)

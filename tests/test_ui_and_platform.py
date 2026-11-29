@@ -1186,6 +1186,103 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(controller.config.get("donut_position"), [int(placed[0]), int(placed[1])])
         controller.stop()
 
+    def test_second_click_reposition_tracks_via_tick_and_release_window(self) -> None:
+        from smol.platform.base import PlatformCapabilities, PlatformHooksBase
+
+        cursor_state = {"pos": (300, 300), "pressed": False}
+
+        class _FakeHooks(PlatformHooksBase):
+            def get_cursor_position(self):
+                return cursor_state["pos"]
+
+            def is_left_mouse_pressed(self) -> bool:
+                return cursor_state["pressed"]
+
+            def is_key_pressed(self, key_token: str):
+                return False
+
+            def is_wayland(self) -> bool:
+                return False
+
+            def get_capabilities(self) -> PlatformCapabilities:
+                return PlatformCapabilities(
+                    platform_name="Linux (Test)",
+                    is_wayland=False,
+                    global_hooks_supported=False,
+                    transparency_supported=True,
+                )
+
+        store = ConfigStore(self.root / "tick_reposition_cfg.json")
+        controller = AppController(self.app, config_store=store, platform_hooks=_FakeHooks())
+        controller.start(show_window=False)
+
+        controller.main_window.home_summon_btn.click()
+        self.assertTrue(controller.donut.isVisible())
+        start_pos = controller.donut.pos()
+
+        local_center = QPoint(controller.donut.width() // 2, controller.donut.height() // 2)
+        global_start = start_pos + local_center
+        cursor_state["pos"] = (global_start.x(), global_start.y())
+
+        # Unrelated single clicks far apart in time must not trigger repositioning
+        QApplication.sendEvent(
+            controller.donut,
+            QMouseEvent(
+                QEvent.MouseButtonPress,
+                local_center,
+                global_start,
+                Qt.LeftButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            ),
+        )
+        QApplication.sendEvent(
+            controller.donut,
+            QMouseEvent(
+                QEvent.MouseButtonRelease,
+                local_center,
+                global_start,
+                Qt.LeftButton,
+                Qt.NoButton,
+                Qt.NoModifier,
+            ),
+        )
+        self.assertFalse(controller.donut.is_repositioning)
+
+        # Simulate a slightly long 1st click (press 520ms ago, release 250ms ago)
+        now = time.monotonic()
+        controller.donut._last_left_press_time = now - 0.52
+        controller.donut._last_left_release_time = now - 0.25
+
+        # Second click press + hold on second click immediately starts repositioning
+        cursor_state["pressed"] = True
+        QApplication.sendEvent(
+            controller.donut,
+            QMouseEvent(
+                QEvent.MouseButtonPress,
+                local_center,
+                global_start + QPoint(6, -5),
+                Qt.LeftButton,
+                Qt.LeftButton,
+                Qt.NoModifier,
+            ),
+        )
+        self.assertTrue(controller.donut.is_repositioning)
+
+        # Even without mouseMoveEvent, 60fps _on_tick tracks pointer movement smoothly
+        cursor_state["pos"] = (global_start.x() + 120, global_start.y() + 85)
+        controller.donut._on_tick()
+        placed = controller.donut.placed_position
+        self.assertIsNotNone(placed)
+        self.assertNotEqual((start_pos.x(), start_pos.y()), placed)
+
+        # Releasing the mouse button finalizes repositioning and persists donut_position
+        cursor_state["pressed"] = False
+        controller.donut._on_tick()
+        self.assertFalse(controller.donut.is_repositioning)
+        self.assertEqual(controller.config.get("donut_position"), [int(placed[0]), int(placed[1])])
+        controller.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
