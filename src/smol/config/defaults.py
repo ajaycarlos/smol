@@ -52,6 +52,24 @@ DEFAULT_PDF_SETTINGS: Dict[str, Any] = {
     "quality_preference": "balanced",
 }
 
+DEFAULT_DOCUMENT_SETTINGS: Dict[str, Any] = {
+    "mode": "target_size",
+    "preset": "500 KB",
+    "target_bytes": 500 * KB_BYTES,
+    "custom_value": 500,
+    "custom_unit": "KB",
+    "quality_preference": "balanced",
+}
+
+DEFAULT_MEDIA_SETTINGS: Dict[str, Any] = {
+    "mode": "target_size",
+    "preset": "1 MB",
+    "target_bytes": MB_BYTES,
+    "custom_value": 1,
+    "custom_unit": "MB",
+    "quality_preference": "balanced",
+}
+
 DEFAULT_CUSTOM_TARGET: Dict[str, Any] = {
     "value": 150.0,
     "unit": "KB",
@@ -74,4 +92,6 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "custom_target": deepcopy(DEFAULT_CUSTOM_TARGET),
     "image": deepcopy(DEFAULT_IMAGE_SETTINGS),
     "pdf": deepcopy(DEFAULT_PDF_SETTINGS),
+    "document": deepcopy(DEFAULT_DOCUMENT_SETTINGS),
+    "media": deepcopy(DEFAULT_MEDIA_SETTINGS),
 }

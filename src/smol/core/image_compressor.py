@@ -8,7 +8,7 @@ respecting target size as a strict ceiling without needlessly destroying legibil
 import io
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageSequence
 
 from smol.core.models import (
     CompressionJob,
@@ -142,6 +142,9 @@ class ImageCompressor:
         best_strategy = ""
 
         try:
+            gif_frames: List[Image.Image] = []
+            gif_durations: List[int] = []
+            gif_loop = 0
             with Image.open(str(source_path)) as opened:
                 exif_bytes = (
                     opened.info.get("exif")
@@ -153,8 +156,18 @@ class ImageCompressor:
                     if settings.preserve_metadata
                     else None
                 )
-                base_img = ImageOps.exif_transpose(opened)
-                base_img.load()
+                if fmt == "GIF" and getattr(opened, "n_frames", 1) > 1:
+                    gif_loop = int(opened.info.get("loop", 0) or 0)
+                    for frame in ImageSequence.Iterator(opened):
+                        dur = int(frame.info.get("duration", opened.info.get("duration", 100)) or 100)
+                        gif_durations.append(max(10, dur))
+                        copied = frame.copy()
+                        copied.load()
+                        gif_frames.append(copied)
+                    base_img = gif_frames[0]
+                else:
+                    base_img = ImageOps.exif_transpose(opened)
+                    base_img.load()
 
             if fmt == "JPEG" and base_img.mode not in ("RGB", "L"):
                 if base_img.mode in ("RGBA", "LA", "P"):
@@ -164,13 +177,31 @@ class ImageCompressor:
                     base_img = bg
                 else:
                     base_img = base_img.convert("RGB")
+            elif fmt == "AVIF" and base_img.mode not in ("RGB", "RGBA", "L"):
+                base_img = base_img.convert("RGBA" if "A" in base_img.mode else "RGB")
+            elif fmt == "TIFF" and base_img.mode not in ("RGB", "RGBA", "L", "P"):
+                base_img = base_img.convert("RGBA" if "A" in base_img.mode else "RGB")
             elif fmt == "PNG" and base_img.mode == "RGBA":
                 # Drop redundant fully-opaque alpha channel to unlock tighter PNG encoding
                 alpha_extrema = base_img.getchannel("A").getextrema()
                 if alpha_extrema == (255, 255):
                     base_img = base_img.convert("RGB")
 
-            if settings.mode == CompressionMode.SMALLEST:
+            if fmt == "GIF":
+                best_temp, best_size, best_strategy = self._compress_gif(
+                    frames=gif_frames if gif_frames else [base_img],
+                    durations=gif_durations,
+                    loop=gif_loop,
+                    suffix=suffix,
+                    mode=settings.mode,
+                    target_bytes=settings.target_bytes,
+                    profile=profile,
+                    preference=settings.quality_preference,
+                    temp_candidates=temp_candidates,
+                    progress_cb=progress_cb,
+                    is_cancelled=is_cancelled,
+                )
+            elif settings.mode == CompressionMode.SMALLEST:
                 best_temp, best_size, best_strategy = self._compress_smallest(
                     base_img=base_img,
                     fmt=fmt,
@@ -203,7 +234,8 @@ class ImageCompressor:
                 raise CompressionCancelled()
 
             if (
-                settings.mode == CompressionMode.TARGET_SIZE
+                fmt != "GIF"
+                and settings.mode == CompressionMode.TARGET_SIZE
                 and best_temp is not None
                 and best_temp.exists()
             ):
@@ -367,6 +399,12 @@ class ImageCompressor:
             return "PNG"
         if suffix == ".webp":
             return "WEBP"
+        if suffix == ".avif":
+            return "AVIF"
+        if suffix in (".tif", ".tiff"):
+            return "TIFF"
+        if suffix == ".gif":
+            return "GIF"
         raise ValueError(f"Unsupported image extension: {suffix}")
 
     @staticmethod
@@ -443,6 +481,34 @@ class ImageCompressor:
                 save_kwargs["exif"] = exif_bytes
             if icc_profile:
                 save_kwargs["icc_profile"] = icc_profile
+
+        elif fmt == "AVIF":
+            q_val = max(10, min(95, int(quality)))
+            save_kwargs = {
+                "format": "AVIF",
+                "quality": q_val,
+                "speed": 7 if fast_probe else 4,
+            }
+            if exif_bytes:
+                save_kwargs["exif"] = exif_bytes
+            if icc_profile:
+                save_kwargs["icc_profile"] = icc_profile
+
+        elif fmt == "TIFF":
+            q_val = max(10, min(95, int(quality)))
+            if q_val < 86 and target_img.mode in ("RGB", "L"):
+                save_kwargs = {
+                    "format": "TIFF",
+                    "compression": "jpeg",
+                    "quality": q_val,
+                }
+            else:
+                save_kwargs = {
+                    "format": "TIFF",
+                    "compression": "tiff_deflate",
+                }
+                if icc_profile:
+                    save_kwargs["icc_profile"] = icc_profile
 
         elif fmt == "PNG":
             if quantize_colors is not None:
@@ -558,11 +624,18 @@ class ImageCompressor:
                 working_img, fmt, quality, None, exif_bytes, icc_profile, fast_probe=False
             )
 
-        if fmt == "WEBP":
+        if fmt in ("WEBP", "AVIF", "TIFF"):
             polished = self._encode_bytes(
                 working_img, fmt, quality, None, exif_bytes, icc_profile, fast_probe=False
             )
-            return polished if len(polished) <= len(probe_bytes) else probe_bytes
+            if fmt == "TIFF":
+                # Also compare lossless tiff_deflate; keep whichever is smaller
+                deflate_bytes = self._encode_bytes(
+                    working_img, "TIFF", 92, None, exif_bytes, icc_profile, fast_probe=False
+                )
+                if len(deflate_bytes) <= len(polished):
+                    polished = deflate_bytes
+            return polished if not probe_bytes or len(polished) <= len(probe_bytes) else probe_bytes
 
         # PNG: polish at compress_level=9, optimize=True (and try FS dither if quantized >= 64)
         best = probe_bytes
@@ -625,7 +698,7 @@ class ImageCompressor:
                 candidate_scales.append(s)
         candidate_scales.sort(reverse=True)
 
-        if fmt in ("JPEG", "WEBP"):
+        if fmt in ("JPEG", "WEBP", "AVIF", "TIFF"):
             hard_min_q = int(profile["hard_min_q"])  # type: ignore[arg-type]
             if preference == QualityPreference.HIGH_READABILITY:
                 q_steps = [hard_min_q]
@@ -720,7 +793,7 @@ class ImageCompressor:
 
         use_icc = icc_profile if (preserve_metadata and preference == QualityPreference.HIGH_READABILITY) else None
 
-        if fmt in ("JPEG", "WEBP"):
+        if fmt in ("JPEG", "WEBP", "AVIF", "TIFF"):
             qualities = list(profile["smallest_qualities"])  # type: ignore[arg-type]
             high_q = int(qualities[0])
             mid_q = int(qualities[min(1, len(qualities) - 1)])
@@ -1234,3 +1307,121 @@ class ImageCompressor:
         if best_bytes is not None and best_meta is not None:
             return polish_and_commit(best_bytes, best_strategy, *best_meta)
         return None, None, ""
+
+    @staticmethod
+    def _encode_gif_bytes(
+        frames: List[Image.Image],
+        durations: List[int],
+        loop: int,
+        scale: float,
+        colors: Optional[int],
+    ) -> bytes:
+        prepared: List[Image.Image] = []
+        for frame in frames:
+            scaled = ImageCompressor._resize_for_scale(frame, scale, fast=False)
+            if colors is not None:
+                rgba = scaled.convert("RGBA") if scaled.mode != "RGBA" else scaled
+                q_frame = rgba.quantize(colors=colors, method=_FASTOCTREE, dither=_DITHER_NONE)
+                prepared.append(q_frame)
+            elif scaled.mode != "P":
+                prepared.append(scaled.convert("P", palette=Image.ADAPTIVE, colors=256))
+            else:
+                prepared.append(scaled)
+
+        buf = io.BytesIO()
+        first = prepared[0]
+        if len(prepared) > 1:
+            save_kw: Dict[str, object] = {
+                "format": "GIF",
+                "save_all": True,
+                "append_images": prepared[1:],
+                "loop": loop,
+                "optimize": True,
+                "disposal": 2,
+            }
+            if durations and len(durations) == len(prepared):
+                save_kw["duration"] = durations
+            elif durations:
+                save_kw["duration"] = durations[0]
+            first.save(buf, **save_kw)
+        else:
+            first.save(buf, format="GIF", optimize=True)
+        return buf.getvalue()
+
+    def _compress_gif(
+        self,
+        frames: List[Image.Image],
+        durations: List[int],
+        loop: int,
+        suffix: str,
+        mode: CompressionMode,
+        target_bytes: int,
+        profile: Dict[str, object],
+        preference: QualityPreference,
+        temp_candidates: list,
+        progress_cb: Optional[Callable[[int], None]],
+        is_cancelled: Optional[Callable[[], bool]],
+    ) -> Tuple[Optional[Path], Optional[int], str]:
+        if not frames:
+            return None, None, ""
+
+        base_frame = frames[0]
+        min_dim = int(profile["min_dim"])  # type: ignore[arg-type]
+        min_scale = float(
+            profile["smallest_min_scale"]
+            if mode == CompressionMode.SMALLEST
+            else profile["min_scale"]
+        )  # type: ignore[arg-type]
+        hard_min_scale = float(profile["hard_min_scale"])  # type: ignore[arg-type]
+
+        phase1_floor = self._floor_scale(base_frame, min_scale, min_dim)
+        hard_floor = self._floor_scale(base_frame, hard_min_scale, min_dim)
+
+        scales: List[float] = [1.0]
+        if phase1_floor < 0.96:
+            scales.append(round((1.0 + phase1_floor) / 2.0, 3))
+            scales.append(round(phase1_floor, 4))
+        if mode == CompressionMode.TARGET_SIZE and hard_floor < phase1_floor - 0.02:
+            scales.append(round(hard_floor, 4))
+
+        color_steps: List[Optional[int]] = (
+            [256, 128, 64]
+            if preference == QualityPreference.HIGH_READABILITY
+            else [256, 128, 64, 32]
+            if preference == QualityPreference.BALANCED
+            else [128, 64, 32, 16]
+        )
+
+        best_bytes: Optional[bytes] = None
+        best_strategy = ""
+        best_under_bytes: Optional[bytes] = None
+        best_under_strategy = ""
+
+        total = max(1, len(scales) * len(color_steps))
+        step_idx = 0
+        for scale in scales:
+            for colors in color_steps:
+                if self._cancelled(is_cancelled):
+                    raise CompressionCancelled()
+                data = self._encode_gif_bytes(frames, durations, loop, scale, colors)
+                strat = f"gif_s{scale}_c{colors or 256}"
+                if best_bytes is None or len(data) < len(best_bytes):
+                    best_bytes = data
+                    best_strategy = strat
+                if mode == CompressionMode.TARGET_SIZE and len(data) <= target_bytes:
+                    if best_under_bytes is None or len(data) > len(best_under_bytes):
+                        best_under_bytes = data
+                        best_under_strategy = strat
+                    if scale >= 0.99:
+                        p, s = self._write_temp_bytes(data, suffix, temp_candidates)
+                        return p, s, strat
+                step_idx += 1
+                if progress_cb:
+                    progress_cb(min(92, 15 + int((step_idx / float(total)) * 75)))
+
+        chosen = best_under_bytes if best_under_bytes is not None else best_bytes
+        chosen_strat = best_under_strategy if best_under_bytes is not None else best_strategy
+        if chosen is None:
+            return None, None, ""
+        p, s = self._write_temp_bytes(chosen, suffix, temp_candidates)
+        return p, s, chosen_strat

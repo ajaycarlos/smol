@@ -90,7 +90,7 @@ QMainWindow, QDialog {{
 }}
 
 QWidget {{
-    font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Ubuntu, sans-serif;
+    font-family: "Cantarell", "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Ubuntu, sans-serif;
     font-size: 13px;
     color: {p.text_primary};
 }}
@@ -150,6 +150,31 @@ QFrame#StatusBanner {{
 QFrame#Sidebar {{
     background-color: {p.card_alt_bg};
     border-right: 1px solid {p.border};
+}}
+
+QFrame#SidebarBrand {{
+    background-color: transparent;
+    border-bottom: 1px solid {p.border};
+}}
+
+QLabel#BrandWordmark {{
+    font-family: "Cantarell", "Inter", "Segoe UI", sans-serif;
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+    color: {p.text_primary};
+}}
+
+QFrame#StepPill {{
+    background-color: {p.card_alt_bg};
+    border: 1px solid {p.border};
+    border-radius: 9px;
+}}
+
+QFrame#FormatTile {{
+    background-color: {p.card_alt_bg};
+    border: 1px solid {p.border};
+    border-radius: 10px;
 }}
 
 QPushButton#NavButton {{
@@ -298,5 +323,25 @@ QProgressBar::chunk {{
 QScrollArea {{
     border: none;
     background-color: transparent;
+}}
+
+QScrollArea > QWidget > QWidget {{
+    background-color: transparent;
+}}
+
+QScrollBar:vertical {{
+    background: transparent;
+    width: 8px;
+    margin: 2px 0;
+}}
+
+QScrollBar::handle:vertical {{
+    background: {p.border_strong};
+    border-radius: 4px;
+    min-height: 24px;
+}}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0px;
 }}
 """

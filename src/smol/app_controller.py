@@ -26,7 +26,7 @@ from smol.ui.preferences_view import PreferencesView
 from smol.ui.theme import build_stylesheet
 from smol.utils.file_ops import GLOBAL_TEMP_MANAGER
 from smol.utils.formatting import format_bytes, format_reduction
-from smol.utils.resources import get_asset_path
+from smol.utils.resources import get_asset_path, load_brand_fonts
 from smol.utils.single_instance import SingleInstanceGuard
 
 logger = logging.getLogger(__name__)
@@ -187,6 +187,7 @@ class AppController(QObject):
     def start(self, show_window: bool = True) -> None:
         """Initialize styling, icons, tray, key listener, and initial window."""
         self._stopping = False
+        load_brand_fonts()
         self._apply_theme()
         self._apply_app_icon()
         self._setup_tray()
@@ -280,7 +281,8 @@ class AppController(QObject):
         self.app.setStyleSheet(build_stylesheet(theme))
 
     def _apply_app_icon(self) -> None:
-        icon_path = get_asset_path("icons", "smol_tray.png")
+        app_icon = get_asset_path("icons", "smol_app_icon.png")
+        icon_path = app_icon if app_icon.exists() else get_asset_path("icons", "smol_tray.png")
         if icon_path.exists():
             icon = QIcon(str(icon_path))
             self.app.setWindowIcon(icon)
@@ -523,7 +525,7 @@ class AppController(QObject):
             or self.donut.is_awaiting_custom_input
         ):
             return
-        if self.donut.state == DonutState.HOVER_READY:
+        if self.donut.state in (DonutState.HOVER_READY, DonutState.UNSUPPORTED):
             # Brief grace period in case trigger key and mouse button are released together on drop
             self._hover_release_grace.start(260)
             return
@@ -534,7 +536,7 @@ class AppController(QObject):
         if (
             not self.donut.is_manual_pinned
             and not self.donut.is_awaiting_custom_input
-            and self.donut.state in (DonutState.SUMMONED, DonutState.HOVER_READY)
+            and self.donut.state in (DonutState.SUMMONED, DonutState.HOVER_READY, DonutState.UNSUPPORTED)
         ):
             self.donut.dismiss_animated()
 
@@ -672,6 +674,8 @@ class AppController(QObject):
                 err_txt = (errors[0].error_message or "").lower()
                 if "ghostscript" in err_txt:
                     sub = "No Ghostscript"
+                elif "ffmpeg" in err_txt:
+                    sub = "No FFmpeg"
                 elif "folder" in err_txt:
                     sub = "Folder"
                 elif "empty" in err_txt:

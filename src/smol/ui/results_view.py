@@ -48,6 +48,39 @@ def _build_thumbnail(job: CompressionJob, size: int = 48) -> QLabel:
         )
         return thumb
 
+    if job.file_type == FileType.DOCUMENT:
+        ext_label = (preview_path.suffix.lstrip(".") or "DOC").upper()[:4]
+        thumb.setText(ext_label)
+        thumb.setStyleSheet(
+            "background-color: #1c2538; color: #60a5fa; font-weight: 700; "
+            "font-size: 11px; border-radius: 8px; border: 1px solid #2b3f66;"
+        )
+        return thumb
+
+    if job.file_type == FileType.ARCHIVE:
+        thumb.setText("ZIP")
+        thumb.setStyleSheet(
+            "background-color: #2a2417; color: #fbbf24; font-weight: 700; "
+            "font-size: 11px; border-radius: 8px; border: 1px solid #4d3f1e;"
+        )
+        return thumb
+
+    if job.file_type == FileType.VIDEO:
+        thumb.setText("VID")
+        thumb.setStyleSheet(
+            "background-color: #231e36; color: #a78bfa; font-weight: 700; "
+            "font-size: 11px; border-radius: 8px; border: 1px solid #3c3163;"
+        )
+        return thumb
+
+    if job.file_type == FileType.AUDIO:
+        thumb.setText("AUD")
+        thumb.setStyleSheet(
+            "background-color: #182b27; color: #34d399; font-weight: 700; "
+            "font-size: 11px; border-radius: 8px; border: 1px solid #254b42;"
+        )
+        return thumb
+
     thumb.setText("FILE")
     thumb.setStyleSheet(
         "background-color: #1f2230; color: #94a3b8; font-weight: 700; "

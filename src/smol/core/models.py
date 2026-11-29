@@ -13,6 +13,10 @@ class FileType(Enum):
 
     IMAGE = "image"
     PDF = "pdf"
+    DOCUMENT = "document"
+    ARCHIVE = "archive"
+    AUDIO = "audio"
+    VIDEO = "video"
     UNKNOWN = "unknown"
 
 
@@ -67,7 +71,14 @@ class CompressionSettings:
     @classmethod
     def from_config(cls, config: Dict[str, Any], file_type: FileType) -> "CompressionSettings":
         """Build typed CompressionSettings from the persisted config dictionary."""
-        section_key = "pdf" if file_type == FileType.PDF else "image"
+        if file_type == FileType.PDF:
+            section_key = "pdf"
+        elif file_type in (FileType.DOCUMENT, FileType.ARCHIVE):
+            section_key = "document" if "document" in config else "pdf"
+        elif file_type in (FileType.AUDIO, FileType.VIDEO):
+            section_key = "media" if "media" in config else "pdf"
+        else:
+            section_key = "image"
         section = config.get(section_key, {})
 
         raw_mode = section.get("mode", "target_size")

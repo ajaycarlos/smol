@@ -12,7 +12,9 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Set
 
 from smol.config.defaults import DEFAULT_CONFIG
+from smol.core.container_compressor import ContainerCompressor
 from smol.core.image_compressor import ImageCompressor
+from smol.core.media_compressor import MediaCompressor
 from smol.core.models import (
     CompressionJob,
     CompressionMode,
@@ -39,6 +41,7 @@ class CompressionPipeline:
         self,
         config: Optional[Dict[str, Any]] = None,
         gs_binary_path: Optional[Path] = None,
+        ffmpeg_binary_path: Optional[Path] = None,
         temp_manager: Optional[TempFileManager] = None,
     ) -> None:
         self.config = config or DEFAULT_CONFIG
@@ -48,6 +51,14 @@ class CompressionPipeline:
         self.image_compressor = ImageCompressor(temp_manager=self.temp_manager)
         self.pdf_compressor = PDFCompressor(
             gs_binary_path=gs_binary_path,
+            temp_manager=self.temp_manager,
+        )
+        self.container_compressor = ContainerCompressor(
+            image_compressor=self.image_compressor,
+            temp_manager=self.temp_manager,
+        )
+        self.media_compressor = MediaCompressor(
+            ffmpeg_binary_path=ffmpeg_binary_path,
             temp_manager=self.temp_manager,
         )
 
@@ -148,6 +159,24 @@ class CompressionPipeline:
 
             if validation.file_type == FileType.PDF:
                 result = self.pdf_compressor.compress_job(
+                    job=job,
+                    settings=settings,
+                    progress_cb=progress_cb,
+                    is_cancelled=is_cancelled,
+                )
+                return self._enforce_post_conditions(result, settings)
+
+            if validation.file_type in (FileType.DOCUMENT, FileType.ARCHIVE):
+                result = self.container_compressor.compress_job(
+                    job=job,
+                    settings=settings,
+                    progress_cb=progress_cb,
+                    is_cancelled=is_cancelled,
+                )
+                return self._enforce_post_conditions(result, settings)
+
+            if validation.file_type in (FileType.AUDIO, FileType.VIDEO):
+                result = self.media_compressor.compress_job(
                     job=job,
                     settings=settings,
                     progress_cb=progress_cb,

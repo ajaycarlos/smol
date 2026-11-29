@@ -1,22 +1,35 @@
 """Main desktop client dashboard for SMOL.
 
-Provides a clean left navigation rail paired with a focused compression workspace:
-Home / Quick Start, Compression & Presets (Images & PDFs), Batch & Results,
-Trigger & Desktop Behavior, and Platform & About.
+Provides a clean left navigation rail with SMOL's signature brand lockup,
+grouped around everyday usability: Overview, Presets & Formats, Activity & Results,
+Donut & Shortcuts, and Engines & About.
 """
 
 from copy import deepcopy
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtGui import QCloseEvent, QKeySequence
+from PyQt5.QtCore import QPointF, QRectF, Qt, pyqtSignal
+from PyQt5.QtGui import (
+    QCloseEvent,
+    QColor,
+    QConicalGradient,
+    QFont,
+    QKeySequence,
+    QLinearGradient,
+    QPainter,
+    QPen,
+    QRadialGradient,
+)
 from PyQt5.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -33,13 +46,11 @@ from PyQt5.QtWidgets import (
 
 from smol import __version__
 from smol.config.defaults import (
-    COMPRESSION_MODES,
     DEFAULT_DONUT_SCALE,
     KB_BYTES,
     MAX_DONUT_SCALE,
     MB_BYTES,
     MIN_DONUT_SCALE,
-    QUALITY_PREFERENCES,
     TARGET_PRESETS,
     TRIGGER_KEYS,
 )
@@ -47,7 +58,102 @@ from smol.config.store import compute_target_bytes, format_trigger_key_label
 from smol.platform.base import PlatformCapabilities
 from smol.ui.batch_queue_view import BatchQueueView
 from smol.ui.results_view import ResultsView
+from smol.utils.binary_resolver import get_ffmpeg_info, get_ghostscript_info
 from smol.utils.formatting import format_bytes
+from smol.utils.resources import load_brand_fonts
+
+
+class BrandDonutMark(QWidget):
+    """Vector-rendered SMOL donut emblem matching the floating overlay palette."""
+
+    def __init__(self, size: int = 34, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._size = max(20, int(size))
+        self.setFixedSize(self._size, self._size)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        radius = self._size * 0.34
+        thickness = max(4.0, self._size * 0.13)
+
+        halo_r = radius + thickness * 0.95
+        halo = QRadialGradient(QPointF(cx, cy), halo_r)
+        halo.setColorAt(0.0, QColor(99, 102, 241, 95))
+        halo.setColorAt(0.65, QColor(56, 189, 248, 40))
+        halo.setColorAt(1.0, QColor(56, 189, 248, 0))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(halo)
+        painter.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
+
+        inner_r = max(4.0, radius - thickness * 0.45)
+        painter.setBrush(QColor("#14182a"))
+        painter.drawEllipse(QPointF(cx, cy), inner_r, inner_r)
+
+        ring_rect = QRectF(cx - radius, cy - radius, radius * 2.0, radius * 2.0)
+        grad = QConicalGradient(QPointF(cx, cy), 42.0)
+        grad.setColorAt(0.00, QColor("#38bdf8"))
+        grad.setColorAt(0.24, QColor("#22d3ee"))
+        grad.setColorAt(0.52, QColor("#6366f1"))
+        grad.setColorAt(0.80, QColor("#818cf8"))
+        grad.setColorAt(1.00, QColor("#38bdf8"))
+        painter.setPen(QPen(grad, thickness, Qt.SolidLine, Qt.RoundCap))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawEllipse(ring_rect)
+
+
+class BrandWordmarkLabel(QWidget):
+    """Crisp SMOL wordmark rendered in the bundled Cantarell brand font and donut palette."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(26)
+        self.setMinimumWidth(86)
+        self._text = "SMOL"
+
+    def text(self) -> str:
+        return self._text
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.TextAntialiasing, True)
+
+        font = QFont("Cantarell")
+        font.setPixelSize(21)
+        font.setWeight(QFont.ExtraBold)
+        font.setLetterSpacing(QFont.PercentageSpacing, 106)
+        painter.setFont(font)
+
+        rect = QRectF(0.0, 0.0, float(self.width()), float(self.height()))
+        grad = QLinearGradient(0.0, 0.0, 82.0, float(self.height()))
+        grad.setColorAt(0.0, QColor("#818cf8"))
+        grad.setColorAt(0.55, QColor("#6366f1"))
+        grad.setColorAt(1.0, QColor("#38bdf8"))
+        painter.setPen(QPen(grad, 1.0))
+        painter.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, self._text)
+
+
+class _PresetCategoryControls:
+    """Typed container holding controls for a single compression category card."""
+
+    def __init__(
+        self,
+        mode_combo: QComboBox,
+        preset_combo: QComboBox,
+        custom_spin: QDoubleSpinBox,
+        custom_unit: QComboBox,
+        quality_combo: QComboBox,
+        metadata_chk: Optional[QCheckBox] = None,
+    ) -> None:
+        self.mode_combo = mode_combo
+        self.preset_combo = preset_combo
+        self.custom_spin = custom_spin
+        self.custom_unit = custom_unit
+        self.quality_combo = quality_combo
+        self.metadata_chk = metadata_chk
 
 
 class MainWindow(QMainWindow):
@@ -61,11 +167,20 @@ class MainWindow(QMainWindow):
     minimized_to_tray = pyqtSignal()
     quit_requested = pyqtSignal()
 
+    _NAV_META: List[Tuple[str, str]] = [
+        ("Overview", "Hold Ctrl + Drag file → Drop into donut"),
+        ("Presets & Formats", "Configure default target sizes, quality profiles, and output naming"),
+        ("Activity & Results", "Monitor live compression progress and review saved files"),
+        ("Donut & Shortcuts", "Customize trigger key, hold dwell, appearance, and donut placement"),
+        ("Engines & About", "Supported file formats, local engines, and platform notes"),
+    ]
+
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        load_brand_fonts()
         self.setWindowTitle("SMOL — Hold. Drag. Drop.")
-        self.setMinimumSize(780, 560)
-        self.resize(860, 620)
+        self.setMinimumSize(820, 580)
+        self.resize(920, 650)
         self._hide_on_close = False
         self._current_config: Dict[str, Any] = {}
         self._nav_buttons: List[QPushButton] = []
@@ -88,8 +203,8 @@ class MainWindow(QMainWindow):
 
         content_wrap = QWidget()
         content_layout = QVBoxLayout(content_wrap)
-        content_layout.setContentsMargins(22, 18, 22, 18)
-        content_layout.setSpacing(14)
+        content_layout.setContentsMargins(24, 18, 24, 18)
+        content_layout.setSpacing(12)
 
         content_layout.addLayout(self._build_top_bar())
         content_layout.addWidget(self._build_status_banner())
@@ -114,35 +229,42 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(205)
+        sidebar.setFixedWidth(226)
 
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(14, 18, 14, 16)
+        layout.setContentsMargins(14, 16, 14, 14)
         layout.setSpacing(6)
 
-        brand = QLabel("SMOL")
-        brand.setObjectName("TitleLabel")
-        layout.addWidget(brand)
+        # Brand lockup at top of sidebar (donut mark + Cantarell SMOL wordmark)
+        brand_frame = QFrame()
+        brand_frame.setObjectName("SidebarBrand")
+        brand_row = QHBoxLayout(brand_frame)
+        brand_row.setContentsMargins(4, 2, 4, 14)
+        brand_row.setSpacing(10)
 
-        sub = QLabel("Image & PDF Compressor")
-        sub.setObjectName("SubtitleLabel")
-        layout.addWidget(sub)
-        layout.addSpacing(12)
+        self.brand_logo_widget = BrandDonutMark(size=36)
+        brand_row.addWidget(self.brand_logo_widget, 0, Qt.AlignVCenter)
 
-        nav_heading = QLabel("WORKSPACE")
-        nav_heading.setObjectName("SectionHeading")
-        layout.addWidget(nav_heading)
+        brand_text_col = QVBoxLayout()
+        brand_text_col.setSpacing(0)
+        self.brand_wordmark_lbl = BrandWordmarkLabel()
+        brand_text_col.addWidget(self.brand_wordmark_lbl)
+
+        brand_sub = QLabel("Local File Compressor")
+        brand_sub.setObjectName("SubtitleLabel")
+        brand_text_col.addWidget(brand_sub)
+        brand_row.addLayout(brand_text_col, 1)
+        layout.addWidget(brand_frame)
+
+        layout.addSpacing(8)
+        workspace_hdr = QLabel("WORKSPACE")
+        workspace_hdr.setObjectName("SectionHeading")
+        layout.addWidget(workspace_hdr)
 
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
-        nav_items = [
-            "Home",
-            "Compression & Presets",
-            "Batch & Results",
-            "Trigger & Behavior",
-            "Platform & About",
-        ]
-        for idx, label in enumerate(nav_items):
+
+        def add_nav_btn(idx: int, label: str) -> None:
             btn = QPushButton(label)
             btn.setObjectName("NavButton")
             btn.setCheckable(True)
@@ -150,6 +272,18 @@ class MainWindow(QMainWindow):
             self._nav_group.addButton(btn, idx)
             self._nav_buttons.append(btn)
             layout.addWidget(btn)
+
+        add_nav_btn(0, "Overview")
+        add_nav_btn(1, "Presets && Formats")
+        add_nav_btn(2, "Activity && Results")
+
+        layout.addSpacing(10)
+        settings_hdr = QLabel("SETTINGS & INFO")
+        settings_hdr.setObjectName("SectionHeading")
+        layout.addWidget(settings_hdr)
+
+        add_nav_btn(3, "Donut && Shortcuts")
+        add_nav_btn(4, "Engines && About")
 
         layout.addStretch(1)
 
@@ -162,6 +296,11 @@ class MainWindow(QMainWindow):
         self.guide_btn.clicked.connect(self.onboarding_requested.emit)
         layout.addWidget(self.guide_btn)
 
+        ver_lbl = QLabel(f"v{__version__} · 100% Offline")
+        ver_lbl.setObjectName("SubtitleLabel")
+        ver_lbl.setAlignment(Qt.AlignCenter)
+        layout.addWidget(ver_lbl)
+
         return sidebar
 
     def _build_top_bar(self) -> QHBoxLayout:
@@ -170,7 +309,7 @@ class MainWindow(QMainWindow):
 
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
-        self.page_title_lbl = QLabel("Home")
+        self.page_title_lbl = QLabel("Overview")
         self.page_title_lbl.setObjectName("TitleLabel")
         self.tagline_lbl = QLabel("Hold Ctrl + Drag file → Drop into donut")
         self.tagline_lbl.setObjectName("SubtitleLabel")
@@ -197,39 +336,84 @@ class MainWindow(QMainWindow):
     def _build_status_banner(self) -> QFrame:
         self.status_banner = QFrame()
         self.status_banner.setObjectName("StatusBanner")
-        banner_layout = QVBoxLayout(self.status_banner)
-        banner_layout.setContentsMargins(12, 8, 12, 8)
-        banner_layout.setSpacing(2)
+        banner_layout = QHBoxLayout(self.status_banner)
+        banner_layout.setContentsMargins(12, 7, 12, 7)
+        banner_layout.setSpacing(10)
 
+        self.status_dot = QLabel("●")
+        self.status_dot.setStyleSheet("color: #10b981; font-size: 11px;")
+        banner_layout.addWidget(self.status_dot, 0, Qt.AlignVCenter)
+
+        text_col = QVBoxLayout()
+        text_col.setSpacing(1)
         self.status_title = QLabel("Initializing...")
         self.status_title.setStyleSheet("font-weight: 600; font-size: 12px;")
         self.status_detail = QLabel("")
         self.status_detail.setObjectName("SubtitleLabel")
         self.status_detail.setWordWrap(True)
-        banner_layout.addWidget(self.status_title)
-        banner_layout.addWidget(self.status_detail)
+        text_col.addWidget(self.status_title)
+        text_col.addWidget(self.status_detail)
+        banner_layout.addLayout(text_col, 1)
         return self.status_banner
 
+    @staticmethod
+    def _wrap_scroll(container: QWidget) -> QScrollArea:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.viewport().setStyleSheet("background-color: transparent;")
+        container.setStyleSheet("background-color: transparent;")
+        scroll.setWidget(container)
+        return scroll
+
     def _build_home_page(self) -> QWidget:
-        page = QWidget()
-        root = QVBoxLayout(page)
-        root.setContentsMargins(0, 0, 0, 0)
+        container = QWidget()
+        root = QVBoxLayout(container)
+        root.setContentsMargins(0, 0, 4, 0)
         root.setSpacing(12)
 
+        # 1. Hero Launchpad Card
         hero = QFrame()
         hero.setObjectName("HeroCard")
         hero_layout = QVBoxLayout(hero)
         hero_layout.setContentsMargins(18, 16, 18, 16)
-        hero_layout.setSpacing(8)
+        hero_layout.setSpacing(10)
 
-        hero_title = QLabel("Floating Drop Target — Ready Anywhere")
+        hero_title = QLabel("Drop files onto the floating donut anywhere")
         hero_title.setStyleSheet("font-size: 16px; font-weight: 700;")
         hero_layout.addWidget(hero_title)
 
+        # Clear 3-step visual strip for everyday users
+        steps_row = QHBoxLayout()
+        steps_row.setSpacing(8)
+        for num, title, desc in (
+            ("1", "Hold Key + Drag", "Summons donut at cursor"),
+            ("2", "Pick a Size Petal", "50 KB – 1 MB or Custom"),
+            ("3", "Saved Safely", "Originals stay untouched"),
+        ):
+            pill = QFrame()
+            pill.setObjectName("StepPill")
+            pill.setMinimumHeight(58)
+            p_lay = QVBoxLayout(pill)
+            p_lay.setContentsMargins(10, 8, 10, 8)
+            p_lay.setSpacing(3)
+            t_lbl = QLabel(f"{num}. {title}")
+            t_lbl.setStyleSheet("font-weight: 700; font-size: 12px;")
+            t_lbl.setMinimumHeight(18)
+            d_lbl = QLabel(desc)
+            d_lbl.setObjectName("SubtitleLabel")
+            d_lbl.setMinimumHeight(18)
+            p_lay.addWidget(t_lbl)
+            p_lay.addWidget(d_lbl)
+            steps_row.addWidget(pill, 1)
+        hero_layout.addLayout(steps_row)
+
         self.donut_hint_lbl = QLabel(
-            "Hold your trigger key + drag a file anywhere to summon the floating donut at your cursor, "
-            "or click Summon SMOL (Ctrl+Shift+S) to pin it on screen. "
-            "Drag the donut itself for Hide/Settings/Quit wings (drag further to move), or double-click + drag."
+            "Hold your trigger key + drag a file anywhere to summon the donut, "
+            "or click Summon SMOL (Ctrl+Shift+S) to pin it across multiple drops. "
+            "Drag the donut center to reveal icon-only Settings / Hide / Quit wings, "
+            "or keep dragging past them to move it."
         )
         self.donut_hint_lbl.setObjectName("SubtitleLabel")
         self.donut_hint_lbl.setWordWrap(True)
@@ -247,14 +431,14 @@ class MainWindow(QMainWindow):
         self.reset_pos_btn.clicked.connect(self.reset_donut_position_requested.emit)
         cta_row.addWidget(self.reset_pos_btn)
 
-        view_results_btn = QPushButton("View Batch & Results")
+        view_results_btn = QPushButton("Activity && Results")
         view_results_btn.clicked.connect(lambda: self._select_nav_index(2))
         cta_row.addWidget(view_results_btn)
         cta_row.addStretch(1)
         hero_layout.addLayout(cta_row)
         root.addWidget(hero)
 
-        # Active summary cards
+        # 2. Active Summary Cards (Defaults + Shortcut/Placement)
         summary_row = QHBoxLayout()
         summary_row.setSpacing(12)
 
@@ -262,10 +446,17 @@ class MainWindow(QMainWindow):
         presets_card.setObjectName("Card")
         pc_layout = QVBoxLayout(presets_card)
         pc_layout.setContentsMargins(14, 12, 14, 12)
-        pc_layout.setSpacing(4)
-        pc_head = QLabel("ACTIVE TARGETS")
+        pc_layout.setSpacing(6)
+        pc_top = QHBoxLayout()
+        pc_head = QLabel("ACTIVE COMPRESSION DEFAULTS")
         pc_head.setObjectName("SectionHeading")
-        pc_layout.addWidget(pc_head)
+        pc_top.addWidget(pc_head, 1)
+        edit_presets_btn = QPushButton("Edit…")
+        edit_presets_btn.setObjectName("GhostButton")
+        edit_presets_btn.clicked.connect(lambda: self._select_nav_index(1))
+        pc_top.addWidget(edit_presets_btn)
+        pc_layout.addLayout(pc_top)
+
         self.preset_summary_lbl = QLabel("")
         self.preset_summary_lbl.setWordWrap(True)
         pc_layout.addWidget(self.preset_summary_lbl)
@@ -275,129 +466,194 @@ class MainWindow(QMainWindow):
         trigger_card.setObjectName("Card")
         tc_layout = QVBoxLayout(trigger_card)
         tc_layout.setContentsMargins(14, 12, 14, 12)
-        tc_layout.setSpacing(4)
-        tc_head = QLabel("TRIGGER & PLACEMENT")
+        tc_layout.setSpacing(6)
+        tc_top = QHBoxLayout()
+        tc_head = QLabel("SHORTCUT & PLACEMENT")
         tc_head.setObjectName("SectionHeading")
-        tc_layout.addWidget(tc_head)
+        tc_top.addWidget(tc_head, 1)
+        edit_trig_btn = QPushButton("Customize…")
+        edit_trig_btn.setObjectName("GhostButton")
+        edit_trig_btn.clicked.connect(lambda: self._select_nav_index(3))
+        tc_top.addWidget(edit_trig_btn)
+        tc_layout.addLayout(tc_top)
+
         self.trigger_summary_lbl = QLabel("")
         self.trigger_summary_lbl.setWordWrap(True)
         tc_layout.addWidget(self.trigger_summary_lbl)
         summary_row.addWidget(trigger_card, 1)
-
         root.addLayout(summary_row)
 
-        # Quick workflow card
-        flow_card = QFrame()
-        flow_card.setObjectName("Card")
-        flow_layout = QVBoxLayout(flow_card)
-        flow_layout.setContentsMargins(14, 12, 14, 12)
-        flow_layout.setSpacing(6)
-        flow_head = QLabel("HOW SMOL WORKS")
-        flow_head.setObjectName("SectionHeading")
-        flow_layout.addWidget(flow_head)
+        # 3. Supported Formats at a Glance
+        formats_card = QFrame()
+        formats_card.setObjectName("Card")
+        fc_layout = QVBoxLayout(formats_card)
+        fc_layout.setContentsMargins(14, 12, 14, 14)
+        fc_layout.setSpacing(8)
+        fc_head = QLabel("SUPPORTED LOCAL FORMATS")
+        fc_head.setObjectName("SectionHeading")
+        fc_layout.addWidget(fc_head)
 
-        steps_text = QLabel(
-            "1. Hold Trigger Key + Drag a JPG, PNG, WEBP, or PDF — the donut spawns anchored at your cursor.\n"
-            "2. Drop onto a radial size petal (50 KB – 1 MB, Smallest, or Custom), or center to cancel.\n"
-            "3. Or click Summon SMOL to pin it across multiple drags; drag the donut for quick actions or to move."
-        )
-        steps_text.setObjectName("SubtitleLabel")
-        steps_text.setWordWrap(True)
-        flow_layout.addWidget(steps_text)
-        root.addWidget(flow_card)
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        format_tiles = [
+            ("Images", "JPG, PNG, WEBP, AVIF, GIF, TIFF", "#818cf8"),
+            ("PDF Documents", "PDF (via Ghostscript)", "#fb7185"),
+            ("Docs & Archives", "DOCX, PPTX, XLSX, ODT/S/P, EPUB, SVG, ZIP", "#38bdf8"),
+            ("Audio & Video", "MP4, MOV, MKV, WEBM, MP3, M4A, OGG, OPUS", "#34d399"),
+        ]
+        for idx, (cat_title, exts, color) in enumerate(format_tiles):
+            tile = QFrame()
+            tile.setObjectName("FormatTile")
+            tl = QVBoxLayout(tile)
+            tl.setContentsMargins(10, 8, 10, 8)
+            tl.setSpacing(2)
+            lbl_t = QLabel(cat_title)
+            lbl_t.setStyleSheet(f"color: {color}; font-weight: 700; font-size: 12px;")
+            lbl_e = QLabel(exts)
+            lbl_e.setObjectName("SubtitleLabel")
+            lbl_e.setWordWrap(True)
+            tl.addWidget(lbl_t)
+            tl.addWidget(lbl_e)
+            grid.addWidget(tile, idx // 2, idx % 2)
+        fc_layout.addLayout(grid)
+        root.addWidget(formats_card)
         root.addStretch(1)
-        return page
+        return self._wrap_scroll(container)
+
+    def _build_preset_card(
+        self,
+        heading: str,
+        include_metadata: bool = False,
+        status_note: Optional[str] = None,
+    ) -> Tuple[QFrame, _PresetCategoryControls]:
+        card = QFrame()
+        card.setObjectName("Card")
+        form = QFormLayout(card)
+        form.setContentsMargins(16, 14, 16, 14)
+        form.setSpacing(9)
+
+        hdr = QLabel(heading)
+        hdr.setObjectName("SectionHeading")
+        form.addRow(hdr)
+
+        if status_note:
+            note_lbl = QLabel(status_note)
+            note_lbl.setObjectName("SubtitleLabel")
+            note_lbl.setWordWrap(True)
+            form.addRow(note_lbl)
+
+        mode_combo = QComboBox()
+        mode_combo.addItem("Target max file size", "target_size")
+        mode_combo.addItem("Smallest reasonable size", "smallest")
+        form.addRow("Default mode:", mode_combo)
+
+        preset_combo = QComboBox()
+        for label, _ in TARGET_PRESETS:
+            preset_combo.addItem(label)
+        preset_combo.addItem("Custom")
+        form.addRow("Target preset:", preset_combo)
+
+        custom_row = QHBoxLayout()
+        custom_spin = QDoubleSpinBox()
+        custom_spin.setRange(1.0, 100000.0)
+        custom_spin.setDecimals(1)
+        custom_unit = QComboBox()
+        custom_unit.addItems(["KB", "MB"])
+        custom_row.addWidget(custom_spin, 1)
+        custom_row.addWidget(custom_unit)
+        form.addRow("Custom size:", custom_row)
+
+        quality_combo = QComboBox()
+        quality_combo.addItem("High readability", "high_readability")
+        quality_combo.addItem("Balanced (recommended)", "balanced")
+        quality_combo.addItem("Max compact", "max_compact")
+        form.addRow("Quality profile:", quality_combo)
+
+        metadata_chk: Optional[QCheckBox] = None
+        if include_metadata:
+            metadata_chk = QCheckBox("Preserve EXIF/image metadata when possible")
+            form.addRow("", metadata_chk)
+
+        controls = _PresetCategoryControls(
+            mode_combo=mode_combo,
+            preset_combo=preset_combo,
+            custom_spin=custom_spin,
+            custom_unit=custom_unit,
+            quality_combo=quality_combo,
+            metadata_chk=metadata_chk,
+        )
+        return card, controls
 
     def _build_presets_page(self) -> QWidget:
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-
         container = QWidget()
         root = QVBoxLayout(container)
         root.setContentsMargins(0, 0, 4, 0)
         root.setSpacing(12)
 
-        # Images card
-        img_card = QFrame()
-        img_card.setObjectName("Card")
-        img_form = QFormLayout(img_card)
-        img_form.setContentsMargins(16, 14, 16, 14)
-        img_form.setSpacing(10)
+        intro = QLabel(
+            "Choose default target ceilings and quality profiles per file type. "
+            "Dropping onto any radial donut petal (50 KB – 1 MB, Smallest, or Custom) overrides these for that drop."
+        )
+        intro.setObjectName("SubtitleLabel")
+        intro.setWordWrap(True)
+        root.addWidget(intro)
 
-        img_hdr = QLabel("IMAGE COMPRESSION (JPG, PNG, WEBP)")
-        img_hdr.setObjectName("SectionHeading")
-        img_form.addRow(img_hdr)
-
-        self.img_mode_combo = QComboBox()
-        self.img_mode_combo.addItem("Target max file size", "target_size")
-        self.img_mode_combo.addItem("Smallest reasonable size", "smallest")
-        img_form.addRow("Default mode:", self.img_mode_combo)
-
-        self.img_preset_combo = QComboBox()
-        for label, _ in TARGET_PRESETS:
-            self.img_preset_combo.addItem(label)
-        self.img_preset_combo.addItem("Custom")
-        img_form.addRow("Target preset:", self.img_preset_combo)
-
-        img_custom_row = QHBoxLayout()
-        self.img_custom_spin = QDoubleSpinBox()
-        self.img_custom_spin.setRange(1.0, 100000.0)
-        self.img_custom_spin.setDecimals(1)
-        self.img_custom_unit = QComboBox()
-        self.img_custom_unit.addItems(["KB", "MB"])
-        img_custom_row.addWidget(self.img_custom_spin, 1)
-        img_custom_row.addWidget(self.img_custom_unit)
-        img_form.addRow("Custom size:", img_custom_row)
-
-        self.img_quality_combo = QComboBox()
-        self.img_quality_combo.addItem("High readability", "high_readability")
-        self.img_quality_combo.addItem("Balanced", "balanced")
-        self.img_quality_combo.addItem("Max compact", "max_compact")
-        img_form.addRow("Quality profile:", self.img_quality_combo)
-
-        self.img_metadata_chk = QCheckBox("Preserve EXIF/image metadata when possible")
-        img_form.addRow("", self.img_metadata_chk)
+        img_card, img_ctrl = self._build_preset_card(
+            "IMAGES (JPG, PNG, WEBP, AVIF, GIF, TIFF)",
+            include_metadata=True,
+        )
+        self.img_mode_combo = img_ctrl.mode_combo
+        self.img_preset_combo = img_ctrl.preset_combo
+        self.img_custom_spin = img_ctrl.custom_spin
+        self.img_custom_unit = img_ctrl.custom_unit
+        self.img_quality_combo = img_ctrl.quality_combo
+        self.img_metadata_chk = img_ctrl.metadata_chk  # type: ignore[assignment]
         root.addWidget(img_card)
 
-        # PDF card
-        pdf_card = QFrame()
-        pdf_card.setObjectName("Card")
-        pdf_form = QFormLayout(pdf_card)
-        pdf_form.setContentsMargins(16, 14, 16, 14)
-        pdf_form.setSpacing(10)
-
-        pdf_hdr = QLabel("PDF COMPRESSION (GHOSTSCRIPT)")
-        pdf_hdr.setObjectName("SectionHeading")
-        pdf_form.addRow(pdf_hdr)
-
-        self.pdf_mode_combo = QComboBox()
-        self.pdf_mode_combo.addItem("Target max file size", "target_size")
-        self.pdf_mode_combo.addItem("Smallest reasonable size", "smallest")
-        pdf_form.addRow("Default mode:", self.pdf_mode_combo)
-
-        self.pdf_preset_combo = QComboBox()
-        for label, _ in TARGET_PRESETS:
-            self.pdf_preset_combo.addItem(label)
-        self.pdf_preset_combo.addItem("Custom")
-        pdf_form.addRow("Target preset:", self.pdf_preset_combo)
-
-        pdf_custom_row = QHBoxLayout()
-        self.pdf_custom_spin = QDoubleSpinBox()
-        self.pdf_custom_spin.setRange(1.0, 100000.0)
-        self.pdf_custom_spin.setDecimals(1)
-        self.pdf_custom_unit = QComboBox()
-        self.pdf_custom_unit.addItems(["KB", "MB"])
-        pdf_custom_row.addWidget(self.pdf_custom_spin, 1)
-        pdf_custom_row.addWidget(self.pdf_custom_unit)
-        pdf_form.addRow("Custom size:", pdf_custom_row)
-
-        self.pdf_quality_combo = QComboBox()
-        self.pdf_quality_combo.addItem("High readability", "high_readability")
-        self.pdf_quality_combo.addItem("Balanced", "balanced")
-        self.pdf_quality_combo.addItem("Max compact", "max_compact")
-        pdf_form.addRow("Quality profile:", self.pdf_quality_combo)
+        gs_path, gs_ver = get_ghostscript_info()
+        gs_note = (
+            f"Ghostscript ready ({gs_ver or 'detected'})"
+            if gs_path
+            else "Ghostscript not detected — install Ghostscript or bundle it in binaries/ for PDF compression."
+        )
+        pdf_card, pdf_ctrl = self._build_preset_card(
+            "PDF DOCUMENTS (GHOSTSCRIPT)",
+            status_note=gs_note,
+        )
+        self.pdf_mode_combo = pdf_ctrl.mode_combo
+        self.pdf_preset_combo = pdf_ctrl.preset_combo
+        self.pdf_custom_spin = pdf_ctrl.custom_spin
+        self.pdf_custom_unit = pdf_ctrl.custom_unit
+        self.pdf_quality_combo = pdf_ctrl.quality_combo
         root.addWidget(pdf_card)
+
+        doc_card, doc_ctrl = self._build_preset_card(
+            "OFFICE DOCS, EPUB, SVG & ZIP",
+            status_note="Optimizes embedded media inside DOCX/PPTX/XLSX/ODT/EPUB and repacks ZIP losslessly.",
+        )
+        self.doc_mode_combo = doc_ctrl.mode_combo
+        self.doc_preset_combo = doc_ctrl.preset_combo
+        self.doc_custom_spin = doc_ctrl.custom_spin
+        self.doc_custom_unit = doc_ctrl.custom_unit
+        self.doc_quality_combo = doc_ctrl.quality_combo
+        root.addWidget(doc_card)
+
+        ff_path, ff_ver = get_ffmpeg_info()
+        ff_note = (
+            f"FFmpeg ready ({ff_ver or 'detected'})"
+            if ff_path
+            else "FFmpeg not detected — install FFmpeg to compress MP4, MOV, MKV, WEBM, MP3, M4A, OGG, and OPUS."
+        )
+        media_card, media_ctrl = self._build_preset_card(
+            "AUDIO & VIDEO (FFMPEG)",
+            status_note=ff_note,
+        )
+        self.media_mode_combo = media_ctrl.mode_combo
+        self.media_preset_combo = media_ctrl.preset_combo
+        self.media_custom_spin = media_ctrl.custom_spin
+        self.media_custom_unit = media_ctrl.custom_unit
+        self.media_quality_combo = media_ctrl.quality_combo
+        root.addWidget(media_card)
 
         # Output card
         out_card = QFrame()
@@ -406,13 +662,30 @@ class MainWindow(QMainWindow):
         out_form.setContentsMargins(16, 14, 16, 14)
         out_form.setSpacing(10)
 
-        out_hdr = QLabel("OUTPUT NAMING")
+        out_hdr = QLabel("OUTPUT NAMING & DESTINATION")
         out_hdr.setObjectName("SectionHeading")
         out_form.addRow(out_hdr)
 
         self.suffix_edit = QLineEdit()
         self.suffix_edit.setPlaceholderText("_smol")
         out_form.addRow("Filename suffix:", self.suffix_edit)
+
+        dir_row = QHBoxLayout()
+        self.output_dir_edit = QLineEdit()
+        self.output_dir_edit.setPlaceholderText("Same folder as original file")
+        browse_btn = QPushButton("Browse…")
+        browse_btn.clicked.connect(self._browse_output_dir)
+        clear_dir_btn = QPushButton("Reset")
+        clear_dir_btn.clicked.connect(lambda: self.output_dir_edit.setText(""))
+        dir_row.addWidget(self.output_dir_edit, 1)
+        dir_row.addWidget(browse_btn)
+        dir_row.addWidget(clear_dir_btn)
+        out_form.addRow("Output folder:", dir_row)
+
+        safety_lbl = QLabel("Originals are never overwritten — compressed outputs always write safely to a new filename.")
+        safety_lbl.setObjectName("SubtitleLabel")
+        safety_lbl.setWordWrap(True)
+        out_form.addRow(safety_lbl)
         root.addWidget(out_card)
 
         actions = QHBoxLayout()
@@ -424,8 +697,12 @@ class MainWindow(QMainWindow):
         root.addLayout(actions)
         root.addStretch(1)
 
-        scroll.setWidget(container)
-        return scroll
+        return self._wrap_scroll(container)
+
+    def _browse_output_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(self, "Choose Output Folder")
+        if chosen:
+            self.output_dir_edit.setText(str(Path(chosen)))
 
     def _build_batch_results_page(self) -> QWidget:
         page = QWidget()
@@ -442,14 +719,15 @@ class MainWindow(QMainWindow):
         return page
 
     def _build_trigger_page(self) -> QWidget:
-        page = QWidget()
-        root = QVBoxLayout(page)
-        root.setContentsMargins(0, 0, 0, 0)
+        container = QWidget()
+        root = QVBoxLayout(container)
+        root.setContentsMargins(0, 0, 4, 0)
         root.setSpacing(12)
 
-        card = QFrame()
-        card.setObjectName("Card")
-        form = QFormLayout(card)
+        # Card 1: Shortcut & Drag Guard
+        trig_card = QFrame()
+        trig_card.setObjectName("Card")
+        form = QFormLayout(trig_card)
         form.setContentsMargins(16, 14, 16, 14)
         form.setSpacing(10)
 
@@ -468,14 +746,34 @@ class MainWindow(QMainWindow):
         self.dwell_spin.setSuffix(" ms")
         form.addRow("Dwell delay:", self.dwell_spin)
 
+        dwell_help = QLabel(
+            "Wait time before the donut appears while holding the trigger key and dragging — "
+            "prevents accidental popups during normal desktop selection."
+        )
+        dwell_help.setObjectName("SubtitleLabel")
+        dwell_help.setWordWrap(True)
+        form.addRow(dwell_help)
+
+        self.notifications_chk = QCheckBox("Show desktop notifications after compression")
+        form.addRow("", self.notifications_chk)
+        root.addWidget(trig_card)
+
+        # Card 2: Donut Appearance & Placement
+        look_card = QFrame()
+        look_card.setObjectName("Card")
+        look_form = QFormLayout(look_card)
+        look_form.setContentsMargins(16, 14, 16, 14)
+        look_form.setSpacing(10)
+
+        look_hdr = QLabel("APPEARANCE & PLACEMENT")
+        look_hdr.setObjectName("SectionHeading")
+        look_form.addRow(look_hdr)
+
         self.theme_combo = QComboBox()
         self.theme_combo.addItem("Auto (match system)", "auto")
         self.theme_combo.addItem("Dark", "dark")
         self.theme_combo.addItem("Light", "light")
-        form.addRow("Theme:", self.theme_combo)
-
-        self.notifications_chk = QCheckBox("Show desktop notifications after compression")
-        form.addRow("", self.notifications_chk)
+        look_form.addRow("Theme:", self.theme_combo)
 
         pos_row = QHBoxLayout()
         self.placed_pos_lbl = QLabel("Spawns at cursor")
@@ -484,7 +782,7 @@ class MainWindow(QMainWindow):
         reset_btn = QPushButton("Reset Position")
         reset_btn.clicked.connect(self.reset_donut_position_requested.emit)
         pos_row.addWidget(reset_btn)
-        form.addRow("Donut placement:", pos_row)
+        look_form.addRow("Donut placement:", pos_row)
 
         size_row = QHBoxLayout()
         self.donut_size_spin = QSpinBox()
@@ -500,9 +798,8 @@ class MainWindow(QMainWindow):
         preview_btn.clicked.connect(self.preferences_requested.emit)
         size_row.addWidget(preview_btn)
         size_row.addStretch(1)
-        form.addRow("Donut size:", size_row)
-
-        root.addWidget(card)
+        look_form.addRow("Donut size:", size_row)
+        root.addWidget(look_card)
 
         actions = QHBoxLayout()
         actions.addStretch(1)
@@ -512,31 +809,62 @@ class MainWindow(QMainWindow):
         actions.addWidget(apply_btn)
         root.addLayout(actions)
         root.addStretch(1)
-        return page
+        return self._wrap_scroll(container)
 
     def _build_about_page(self) -> QWidget:
-        page = QWidget()
-        root = QVBoxLayout(page)
-        root.setContentsMargins(0, 0, 0, 0)
+        container = QWidget()
+        root = QVBoxLayout(container)
+        root.setContentsMargins(0, 0, 4, 0)
         root.setSpacing(12)
 
         about_card = QFrame()
         about_card.setObjectName("Card")
-        about_layout = QVBoxLayout(about_card)
-        about_layout.setContentsMargins(16, 14, 16, 14)
-        about_layout.setSpacing(6)
+        about_row = QHBoxLayout(about_card)
+        about_row.setContentsMargins(16, 14, 16, 14)
+        about_row.setSpacing(14)
 
+        about_row.addWidget(BrandDonutMark(size=48), 0, Qt.AlignTop)
+        about_col = QVBoxLayout()
+        about_col.setSpacing(4)
         hdr = QLabel(f"SMOL v{__version__} — LOCAL FILE COMPRESSOR")
         hdr.setObjectName("SectionHeading")
-        about_layout.addWidget(hdr)
+        about_col.addWidget(hdr)
 
         desc = QLabel(
-            "SMOL is a lightweight, offline-only drag-and-drop compressor for JPG, PNG, WEBP, "
-            "and PDF files. No cloud uploads, no background file indexing, and no unrelated media bloat."
+            "SMOL is a lightweight, 100% offline drag-and-drop compressor. "
+            "Zero cloud uploads, zero background file indexing, atomic temporary-file writes, "
+            "and original files are never overwritten."
         )
         desc.setWordWrap(True)
-        about_layout.addWidget(desc)
+        about_col.addWidget(desc)
+        about_row.addLayout(about_col, 1)
         root.addWidget(about_card)
+
+        engines_card = QFrame()
+        engines_card.setObjectName("Card")
+        eng_layout = QVBoxLayout(engines_card)
+        eng_layout.setContentsMargins(16, 14, 16, 14)
+        eng_layout.setSpacing(6)
+
+        eng_hdr = QLabel("LOCAL COMPRESSION ENGINES")
+        eng_hdr.setObjectName("SectionHeading")
+        eng_layout.addWidget(eng_hdr)
+
+        gs_path, gs_ver = get_ghostscript_info()
+        ff_path, ff_ver = get_ffmpeg_info()
+        gs_status = f"Detected ({gs_ver or 'available'}) at {gs_path}" if gs_path else "Not found (install Ghostscript for PDF compression)"
+        ff_status = f"Detected ({ff_ver or 'available'}) at {ff_path}" if ff_path else "Not found (install FFmpeg for audio/video compression)"
+
+        eng_body = QLabel(
+            f"• Images (Pillow): Ready — JPG, JPEG, PNG, WEBP, AVIF, GIF (static & animated), TIFF\n"
+            f"• PDFs (Ghostscript): {gs_status}\n"
+            "• Documents & Archives (Built-in ZIP/XML): Ready — DOCX, PPTX, XLSX, ODT, ODS, ODP, EPUB, SVG, ZIP\n"
+            f"• Audio & Video (FFmpeg): {ff_status}"
+        )
+        eng_body.setObjectName("SubtitleLabel")
+        eng_body.setWordWrap(True)
+        eng_layout.addWidget(eng_body)
+        root.addWidget(engines_card)
 
         platform_card = QFrame()
         platform_card.setObjectName("Card")
@@ -549,7 +877,7 @@ class MainWindow(QMainWindow):
         plat_layout.addWidget(plat_hdr)
 
         plat_body = QLabel(
-            "• Linux Mint (X11 / Cinnamon): Tested & supported (global trigger + drag, radial donut, Pillow & Ghostscript).\n"
+            "• Linux Mint (X11 / Cinnamon): Tested & supported (global trigger + drag, radial donut, all local engines).\n"
             "• Linux Wayland: Global hooks restricted by compositor security; manual Summon SMOL (Ctrl+Shift+S) supported.\n"
             "• Windows 7 / 10 / 11: Experimental / untested — Windows hooks and build scripts are included, pending verification on Windows."
         )
@@ -558,49 +886,84 @@ class MainWindow(QMainWindow):
         plat_layout.addWidget(plat_body)
         root.addWidget(platform_card)
         root.addStretch(1)
-        return page
+        return self._wrap_scroll(container)
 
     def _select_nav_index(self, idx: int) -> None:
-        titles = [
-            "Home",
-            "Compression & Presets",
-            "Batch & Results",
-            "Trigger & Behavior",
-            "Platform & About",
-        ]
-        safe_idx = max(0, min(len(titles) - 1, int(idx)))
+        safe_idx = max(0, min(len(self._NAV_META) - 1, int(idx)))
         self.stack.setCurrentIndex(safe_idx)
-        self.page_title_lbl.setText(titles[safe_idx])
+        title, _default_sub = self._NAV_META[safe_idx]
+        self.page_title_lbl.setText(title)
+        if safe_idx == 0 and self._current_config:
+            key_label = format_trigger_key_label(str(self._current_config.get("trigger_key", "ctrl")))
+            dwell = int(self._current_config.get("dwell_ms", 300))
+            self.tagline_lbl.setText(f"Hold {key_label} + Drag file ({dwell} ms) → Drop into donut")
+        else:
+            self.tagline_lbl.setText(_default_sub)
         if 0 <= safe_idx < len(self._nav_buttons):
             self._nav_buttons[safe_idx].setChecked(True)
 
+    @staticmethod
+    def _collect_media_section(
+        base_section: Dict[str, Any],
+        mode_combo: QComboBox,
+        preset_combo: QComboBox,
+        custom_spin: QDoubleSpinBox,
+        custom_unit: QComboBox,
+        quality_combo: QComboBox,
+        metadata_chk: Optional[QCheckBox] = None,
+    ) -> Dict[str, Any]:
+        sec = dict(base_section)
+        sec["mode"] = str(mode_combo.currentData() or "target_size")
+        sec["preset"] = preset_combo.currentText()
+        sec["custom_value"] = float(custom_spin.value())
+        sec["custom_unit"] = custom_unit.currentText()
+        sec["quality_preference"] = str(quality_combo.currentData() or "balanced")
+        if metadata_chk is not None:
+            sec["preserve_metadata"] = metadata_chk.isChecked()
+        sec["target_bytes"] = compute_target_bytes(
+            sec["preset"], sec["custom_value"], sec["custom_unit"]
+        )
+        return sec
+
     def _emit_presets_update(self) -> None:
         cfg = deepcopy(self._current_config) if self._current_config else {}
-        img = dict(cfg.get("image", {}))
-        img["mode"] = str(self.img_mode_combo.currentData() or "target_size")
-        img["preset"] = self.img_preset_combo.currentText()
-        img["custom_value"] = float(self.img_custom_spin.value())
-        img["custom_unit"] = self.img_custom_unit.currentText()
-        img["quality_preference"] = str(self.img_quality_combo.currentData() or "balanced")
-        img["preserve_metadata"] = self.img_metadata_chk.isChecked()
-        img["target_bytes"] = compute_target_bytes(
-            img["preset"], img["custom_value"], img["custom_unit"]
+        cfg["image"] = self._collect_media_section(
+            cfg.get("image", {}),
+            self.img_mode_combo,
+            self.img_preset_combo,
+            self.img_custom_spin,
+            self.img_custom_unit,
+            self.img_quality_combo,
+            metadata_chk=self.img_metadata_chk,
         )
-        cfg["image"] = img
-
-        pdf = dict(cfg.get("pdf", {}))
-        pdf["mode"] = str(self.pdf_mode_combo.currentData() or "target_size")
-        pdf["preset"] = self.pdf_preset_combo.currentText()
-        pdf["custom_value"] = float(self.pdf_custom_spin.value())
-        pdf["custom_unit"] = self.pdf_custom_unit.currentText()
-        pdf["quality_preference"] = str(self.pdf_quality_combo.currentData() or "balanced")
-        pdf["target_bytes"] = compute_target_bytes(
-            pdf["preset"], pdf["custom_value"], pdf["custom_unit"]
+        cfg["pdf"] = self._collect_media_section(
+            cfg.get("pdf", {}),
+            self.pdf_mode_combo,
+            self.pdf_preset_combo,
+            self.pdf_custom_spin,
+            self.pdf_custom_unit,
+            self.pdf_quality_combo,
         )
-        cfg["pdf"] = pdf
+        cfg["document"] = self._collect_media_section(
+            cfg.get("document", {}),
+            self.doc_mode_combo,
+            self.doc_preset_combo,
+            self.doc_custom_spin,
+            self.doc_custom_unit,
+            self.doc_quality_combo,
+        )
+        cfg["media"] = self._collect_media_section(
+            cfg.get("media", {}),
+            self.media_mode_combo,
+            self.media_preset_combo,
+            self.media_custom_spin,
+            self.media_custom_unit,
+            self.media_quality_combo,
+        )
 
         suffix = self.suffix_edit.text().strip() or "_smol"
         cfg["output_suffix"] = suffix
+        cfg["output_directory"] = self.output_dir_edit.text().strip()
         self.config_updated.emit(cfg)
 
     def _emit_behavior_update(self) -> None:
@@ -612,27 +975,51 @@ class MainWindow(QMainWindow):
         cfg["donut_scale"] = round(float(self.donut_size_spin.value()) / 100.0, 2)
         self.config_updated.emit(cfg)
 
+    @staticmethod
+    def _describe_section(section: Dict[str, Any], default_bytes: int) -> str:
+        if section.get("mode") == "smallest":
+            desc = "Smallest reasonable"
+        else:
+            desc = f"≤ {format_bytes(int(section.get('target_bytes', default_bytes)))}"
+        qual = str(section.get("quality_preference", "balanced")).replace("_", " ")
+        return f"{desc} ({qual})"
+
+    def _sync_media_controls(
+        self,
+        section: Dict[str, Any],
+        default_preset: str,
+        default_val: float,
+        mode_combo: QComboBox,
+        preset_combo: QComboBox,
+        custom_spin: QDoubleSpinBox,
+        custom_unit: QComboBox,
+        quality_combo: QComboBox,
+        metadata_chk: Optional[QCheckBox] = None,
+    ) -> None:
+        self._set_combo_by_data(mode_combo, section.get("mode", "target_size"))
+        preset_combo.setCurrentText(str(section.get("preset", default_preset)))
+        custom_spin.setValue(float(section.get("custom_value", default_val)))
+        custom_unit.setCurrentText(str(section.get("custom_unit", "KB")))
+        self._set_combo_by_data(quality_combo, section.get("quality_preference", "balanced"))
+        if metadata_chk is not None:
+            metadata_chk.setChecked(bool(section.get("preserve_metadata", False)))
+
     def update_config_summary(self, config: Dict[str, Any]) -> None:
         self._current_config = deepcopy(config)
         key_label = format_trigger_key_label(str(config.get("trigger_key", "ctrl")))
         dwell = int(config.get("dwell_ms", 300))
-        self.tagline_lbl.setText(f"Hold {key_label} + Drag file ({dwell} ms) → Drop into donut")
+        if self.stack.currentIndex() == 0:
+            self.tagline_lbl.setText(f"Hold {key_label} + Drag file ({dwell} ms) → Drop into donut")
 
         img = config.get("image", {})
         pdf = config.get("pdf", {})
-        img_desc = (
-            "Smallest reasonable"
-            if img.get("mode") == "smallest"
-            else f"≤ {format_bytes(int(img.get('target_bytes', 200 * KB_BYTES)))}"
-        )
-        pdf_desc = (
-            "Smallest reasonable"
-            if pdf.get("mode") == "smallest"
-            else f"≤ {format_bytes(int(pdf.get('target_bytes', 500 * KB_BYTES)))}"
-        )
+        doc = config.get("document", {})
+        media = config.get("media", {})
         self.preset_summary_lbl.setText(
-            f"Images: {img_desc} ({str(img.get('quality_preference', 'balanced')).replace('_', ' ')})\n"
-            f"PDFs: {pdf_desc} ({str(pdf.get('quality_preference', 'balanced')).replace('_', ' ')})"
+            f"Images: {self._describe_section(img, 200 * KB_BYTES)}\n"
+            f"PDFs: {self._describe_section(pdf, 500 * KB_BYTES)}\n"
+            f"Docs & ZIP: {self._describe_section(doc, 500 * KB_BYTES)}\n"
+            f"Audio & Video: {self._describe_section(media, MB_BYTES)}"
         )
 
         pos = config.get("donut_position")
@@ -645,28 +1032,57 @@ class MainWindow(QMainWindow):
 
         donut_pct = int(round(float(config.get("donut_scale", DEFAULT_DONUT_SCALE)) * 100))
         self.trigger_summary_lbl.setText(
-            f"Trigger: {key_label} ({dwell} ms dwell)\n"
-            f"Placement: {pos_text} · Size: {donut_pct}%"
+            f"Trigger key: {key_label} ({dwell} ms dwell)\n"
+            f"Placement: {pos_text}\n"
+            f"Donut size: {donut_pct}%"
         )
         self.placed_pos_lbl.setText(pos_text)
 
-        # Sync Presets page controls
-        self._set_combo_by_data(self.img_mode_combo, img.get("mode", "target_size"))
-        self.img_preset_combo.setCurrentText(str(img.get("preset", "200 KB")))
-        self.img_custom_spin.setValue(float(img.get("custom_value", 200)))
-        self.img_custom_unit.setCurrentText(str(img.get("custom_unit", "KB")))
-        self._set_combo_by_data(self.img_quality_combo, img.get("quality_preference", "balanced"))
-        self.img_metadata_chk.setChecked(bool(img.get("preserve_metadata", False)))
-
-        self._set_combo_by_data(self.pdf_mode_combo, pdf.get("mode", "target_size"))
-        self.pdf_preset_combo.setCurrentText(str(pdf.get("preset", "500 KB")))
-        self.pdf_custom_spin.setValue(float(pdf.get("custom_value", 500)))
-        self.pdf_custom_unit.setCurrentText(str(pdf.get("custom_unit", "KB")))
-        self._set_combo_by_data(self.pdf_quality_combo, pdf.get("quality_preference", "balanced"))
+        self._sync_media_controls(
+            img,
+            "200 KB",
+            200.0,
+            self.img_mode_combo,
+            self.img_preset_combo,
+            self.img_custom_spin,
+            self.img_custom_unit,
+            self.img_quality_combo,
+            metadata_chk=self.img_metadata_chk,
+        )
+        self._sync_media_controls(
+            pdf,
+            "500 KB",
+            500.0,
+            self.pdf_mode_combo,
+            self.pdf_preset_combo,
+            self.pdf_custom_spin,
+            self.pdf_custom_unit,
+            self.pdf_quality_combo,
+        )
+        self._sync_media_controls(
+            doc,
+            "500 KB",
+            500.0,
+            self.doc_mode_combo,
+            self.doc_preset_combo,
+            self.doc_custom_spin,
+            self.doc_custom_unit,
+            self.doc_quality_combo,
+        )
+        self._sync_media_controls(
+            media,
+            "1 MB",
+            1.0,
+            self.media_mode_combo,
+            self.media_preset_combo,
+            self.media_custom_spin,
+            self.media_custom_unit,
+            self.media_quality_combo,
+        )
 
         self.suffix_edit.setText(str(config.get("output_suffix", "_smol")))
+        self.output_dir_edit.setText(str(config.get("output_directory", "")))
 
-        # Sync Trigger page controls
         self._set_combo_by_data(self.trigger_combo, str(config.get("trigger_key", "ctrl")))
         self.dwell_spin.setValue(dwell)
         self._set_combo_by_data(self.theme_combo, str(config.get("theme", "auto")))
@@ -686,13 +1102,16 @@ class MainWindow(QMainWindow):
         listener_error: Optional[str],
     ) -> None:
         if listener_available and caps.global_hooks_supported:
+            self.status_dot.setStyleSheet("color: #10b981; font-size: 11px;")
             self.status_title.setText(f"{caps.platform_name}: {caps.status_summary}")
             self.status_detail.setText(caps.detail_note)
         elif caps.global_hooks_supported and not listener_available:
+            self.status_dot.setStyleSheet("color: #f59e0b; font-size: 11px;")
             self.status_title.setText(f"{caps.platform_name}: Global hotkey listener limited")
             note = listener_error or caps.detail_note
             self.status_detail.setText(note)
         else:
+            self.status_dot.setStyleSheet("color: #38bdf8; font-size: 11px;")
             self.status_title.setText(f"{caps.platform_name}: {caps.status_summary}")
             note = listener_error or caps.detail_note
             self.status_detail.setText(note)

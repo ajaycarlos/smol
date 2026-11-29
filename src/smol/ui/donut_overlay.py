@@ -63,6 +63,7 @@ from smol.config.defaults import (
     MIN_DONUT_SCALE,
 )
 from smol.core.models import CompressionMode, DropTargetOverride
+from smol.core.validators import is_supported_drop_path
 from smol.utils.file_ops import format_size_suffix
 
 
@@ -72,6 +73,7 @@ class DonutState(Enum):
     IDLE = "idle"
     SUMMONED = "summoned"
     HOVER_READY = "hover_ready"
+    UNSUPPORTED = "unsupported"
     COMPRESSING = "compressing"
     SUCCESS = "success"
     ERROR = "error"
@@ -665,7 +667,7 @@ class DonutOverlay(QWidget):
         self._drag_active = flag
         if not flag:
             self.collapse_radial_ring()
-            if self._state == DonutState.HOVER_READY:
+            if self._state in (DonutState.HOVER_READY, DonutState.UNSUPPORTED):
                 self._state = DonutState.SUMMONED
                 self._scale_target = 1.0
                 self._status_title = "SMOL"
@@ -2276,11 +2278,11 @@ class DonutOverlay(QWidget):
         if self._repositioning or self._core_drag_pressing or self._action_drag_active:
             super().leaveEvent(event)
             return
-        if self._state in (DonutState.SUMMONED, DonutState.HOVER_READY):
+        if self._state in (DonutState.SUMMONED, DonutState.HOVER_READY, DonutState.UNSUPPORTED):
             if self._radial_progress > 0.0 or self._branch_open or self._hovered_segment_index is not None:
                 self.collapse_radial_ring()
             if not self._drag_active:
-                if self._state == DonutState.HOVER_READY:
+                if self._state in (DonutState.HOVER_READY, DonutState.UNSUPPORTED):
                     self._state = DonutState.SUMMONED
                     self._scale_target = 1.0
                 self._status_title = "SMOL"
@@ -2288,48 +2290,79 @@ class DonutOverlay(QWidget):
             self.update()
         super().leaveEvent(event)
 
+    def _enter_unsupported_hover(self, count: int) -> None:
+        self._drag_active = False
+        self._hover_count = count
+        self._hovered_segment_index = None
+        self._hovered_branch_index = None
+        self._center_cancel_hovered = False
+        self._center_cancel_weight = 0.0
+        self._state = DonutState.UNSUPPORTED
+        self._scale_target = 0.96
+        self.collapse_radial_ring()
+        self._status_title = "Unsupported format"
+        self._status_subtitle = ""
+        self._update_hit_mask(force=True)
+        self.update()
+
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
         paths = self._extract_local_paths(event.mimeData())
-        if paths:
-            self._dismissing = False
-            self._dismiss_anim.stop()
-            self.setWindowOpacity(1.0)
-            self._hide_timer.stop()
-            self._clear_core_drag_state()
-            self._clear_reposition_state()
-            self._action_anim.stop()
-            self._action_progress = 0.0
-            self._drag_active = True
-            self._hover_count = len(paths)
-            self._state = DonutState.HOVER_READY
-            self._scale_target = 1.08
-            self.expand_radial_ring()
-            self._update_hit_mask(force=True)
-            pos = event.pos()
-            self.select_segment_at(pos.x(), pos.y())
-            self._refresh_hover_labels()
-            event.acceptProposedAction()
-            self.update()
-        else:
+        if not paths:
             event.ignore()
+            return
+
+        self._dismissing = False
+        self._dismiss_anim.stop()
+        self.setWindowOpacity(1.0)
+        self._hide_timer.stop()
+        self._clear_core_drag_state()
+        self._clear_reposition_state()
+        self._action_anim.stop()
+        self._action_progress = 0.0
+
+        if not any(is_supported_drop_path(p) for p in paths):
+            self._enter_unsupported_hover(len(paths))
+            event.acceptProposedAction()
+            return
+
+        self._drag_active = True
+        self._hover_count = len(paths)
+        self._state = DonutState.HOVER_READY
+        self._scale_target = 1.08
+        self.expand_radial_ring()
+        self._update_hit_mask(force=True)
+        pos = event.pos()
+        self.select_segment_at(pos.x(), pos.y())
+        self._refresh_hover_labels()
+        event.acceptProposedAction()
+        self.update()
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:
-        if self._extract_local_paths(event.mimeData()):
-            self._drag_active = True
-            if self._radial_progress < 0.05:
-                self.expand_radial_ring()
-            pos = event.pos()
-            self.select_segment_at(pos.x(), pos.y())
-            event.acceptProposedAction()
-        else:
+        paths = self._extract_local_paths(event.mimeData())
+        if not paths:
             event.ignore()
+            return
+        if not any(is_supported_drop_path(p) for p in paths):
+            if self._state != DonutState.UNSUPPORTED:
+                self._enter_unsupported_hover(len(paths))
+            event.acceptProposedAction()
+            return
+
+        self._state = DonutState.HOVER_READY
+        self._scale_target = 1.08
+        self._drag_active = True
+        if self._radial_progress < 0.05:
+            self.expand_radial_ring()
+        pos = event.pos()
+        self.select_segment_at(pos.x(), pos.y())
+        event.acceptProposedAction()
 
     def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
         self._drag_active = False
         self._center_cancel_hovered = False
         self._center_cancel_weight = 0.0
         self.collapse_radial_ring()
-        if self._state == DonutState.HOVER_READY:
+        if self._state in (DonutState.HOVER_READY, DonutState.UNSUPPORTED):
             self._state = DonutState.SUMMONED
             self._scale_target = 1.0
             self._status_title = "SMOL"
@@ -2347,6 +2380,16 @@ class DonutOverlay(QWidget):
                 "Invalid",
                 "Files only",
                 auto_hide_ms=1300,
+            )
+            return
+
+        if not any(is_supported_drop_path(p) for p in paths):
+            event.acceptProposedAction()
+            self.show_outcome(
+                DonutState.ERROR,
+                "Unsupported format",
+                "",
+                auto_hide_ms=1200,
             )
             return
 
@@ -2837,16 +2880,13 @@ class DonutOverlay(QWidget):
         painter.restore()
 
     def _paint_action_wings(self, painter: QPainter, cx: float, cy: float) -> None:
-        """Render compact icon-only action wings; reveal action labels on hover."""
+        """Render compact icon-only action wings (active action label displays in donut center)."""
         if self._action_progress <= 0.02 or not self._action_wings:
             return
 
         s = self._size_scale
-        font_scale = max(0.76, min(1.30, s))
         a_alpha = max(0.0, min(1.0, self._action_progress))
         wings, _, _ = self._compute_action_wing_geometries()
-
-        hovered_label_info: Optional[Tuple[float, float, str, bool]] = None
 
         for w_geom in wings:
             idx = w_geom.index
@@ -2924,33 +2964,6 @@ class DonutOverlay(QWidget):
                     icon_r=max(6.5, min(10.5 * s, (r_out - r_in) * 0.28)),
                     color=icon_col,
                 )
-                if idx == self._hovered_action_index and a_alpha > 0.45:
-                    pill_dist = r_out + 16.0 * s
-                    px = cx + pill_dist * math.cos(mid_rad)
-                    py = cy + pill_dist * math.sin(mid_rad)
-                    hovered_label_info = (px, py, wing.label, is_quit)
-
-        # Only reveal the action text badge when dragging onto/over a wing
-        if hovered_label_info is not None:
-            px, py, label_txt, is_quit = hovered_label_info
-            f = QFont("Inter")
-            f.setPointSizeF(8.0 * font_scale)
-            f.setWeight(QFont.Bold)
-            painter.setFont(f)
-            fm = QFontMetricsF(f)
-            tw = fm.horizontalAdvance(label_txt) + 16.0 * s
-            th = fm.height() + 8.0 * s
-            pill_rect = QRectF(px - tw / 2.0, py - th / 2.0, tw, th)
-            painter.setPen(
-                QPen(
-                    QColor(251, 113, 133, 230) if is_quit else QColor(129, 140, 248, 230),
-                    1.2,
-                )
-            )
-            painter.setBrush(QColor(18, 20, 30, 235))
-            painter.drawRoundedRect(pill_rect, th / 2.0, th / 2.0)
-            painter.setPen(QColor(248, 250, 252, 248))
-            painter.drawText(pill_rect, Qt.AlignCenter, label_txt)
 
     def render_overlay_contents(
         self,
@@ -3017,8 +3030,10 @@ class DonutOverlay(QWidget):
         self._paint_action_wings(painter, cx, cy)
 
         pulse = 0.0
+        pulse_amp = 0.0
         if self._state in (DonutState.SUMMONED, DonutState.COMPRESSING):
-            pulse = math.sin(self._phase * 1.4) * (1.8 * s)
+            pulse_amp = 1.8 * s
+            pulse = math.sin(self._phase * 1.4) * pulse_amp
 
         base_radius = self._core_radius_px() * self._scale_current + pulse
         ring_thickness = self._core_thickness_px() * self._scale_current
@@ -3059,6 +3074,12 @@ class DonutOverlay(QWidget):
                 glow_color = QColor(99, 102, 241, 110)
                 center_bg = QColor(20, 24, 42, 236)
                 text_color = QColor("#ffffff")
+        elif self._state == DonutState.UNSUPPORTED:
+            ring_primary = QColor("#64748b")
+            ring_secondary = QColor("#94a3b8")
+            glow_color = QColor(100, 116, 139, 45)
+            center_bg = QColor(24, 26, 33, 232)
+            text_color = QColor("#cbd5e1")
         elif self._state == DonutState.COMPRESSING:
             ring_primary = QColor("#6366f1")
             ring_secondary = QColor("#22d3ee")
@@ -3162,10 +3183,16 @@ class DonutOverlay(QWidget):
             painter.setPen(QPen(text_color, 3.5 * s, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             painter.drawPath(path)
         else:
+            # Compute inner text layout against the minimum pulse radius so
+            # breathing/wiggle animations never flip labels between 1 and 2 lines.
+            layout_inner_radius = max(
+                12.0,
+                (self._core_radius_px() * self._scale_current - pulse_amp) - ring_thickness * 0.45,
+            )
             layout = self.compute_inner_text_layout(
                 self._status_title,
                 self._status_subtitle,
-                inner_radius=inner_radius,
+                inner_radius=layout_inner_radius,
                 cx=cx,
                 cy=cy,
             )

@@ -6,7 +6,7 @@ QMainWindow, QDialog {
 }
 
 QWidget {
-    font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Ubuntu, sans-serif;
+    font-family: "Cantarell", "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Ubuntu, sans-serif;
     font-size: 13px;
     color: #e2e8f0;
     background-color: transparent;

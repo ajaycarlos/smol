@@ -1,28 +1,63 @@
-# SMOL — Hold. Drag. Drop. SMOL.
+<p align="center">
+  <img src="assets/brand/smol_hero_banner.png" alt="SMOL — Hold. Drag. Drop. SMOL." width="100%" />
+</p>
 
-A lightweight, local-first desktop file-compression utility built with Python 3.8+, PyQt5, Pillow, Ghostscript, and `pynput`.
+<h1 align="center">SMOL</h1>
 
-## Features
-- **Signature Donut Workflow**: Hold `Ctrl` (Left/Right, configurable to `Alt`, `Shift`, or `Super`), drag supported files, and drop them into the smooth 60fps floating donut overlay.
-- **Local-First & Non-Destructive**: Zero cloud uploads. Outputs write to temporary files first and save safely as `<name>_smol.<ext>` (never overwriting originals).
-- **Intelligent Compression Ceiling**:
-  - **Images (`JPG`, `JPEG`, `PNG`, `WEBP`)**: Searches quality levels before gently downscaling (`LANCZOS`), skipping files already below the target and keeping originals if re-encoding wouldn't reduce size.
-  - **PDFs (`PDF`)**: Multi-step Ghostscript `pdfwrite` presets (`printer` → `ebook` → `screen`), stopping as soon as the target size is met and reporting honestly if the target cannot be reached without hurting legibility.
-- **Separate Image & PDF Presets**: Choose `50 KB`, `100 KB`, `200 KB`, `500 KB`, `1 MB`, `Custom` (KB/MB), or `"Smallest reasonable size"`, with `High Readability`, `Balanced`, or `Max Compact` quality profiles.
-- **Batch Queue & Results**: Background `QThread` workers keep the UI responsive, isolate per-file errors, show previews and savings metrics, and provide quick **Open Folder** actions.
+<p align="center">
+  <strong>Hold. Drag. Drop. SMOL.</strong><br/>
+  A lightweight, 100% offline desktop file compressor built with Python 3.8+, PyQt5, Pillow, Ghostscript, FFmpeg, and <code>pynput</code>.
+</p>
+
+<p align="center">
+  <img src="assets/brand/smol_wordmark_dark.svg" alt="SMOL Brand Wordmark" height="44" />
+</p>
+
+---
+
+## Why SMOL?
+
+- **Signature Floating Donut Workflow**: Hold `Ctrl` (Left/Right, configurable to `Alt`, `Shift`, `Super`, or any custom key) while dragging a file to summon the 60fps translucent donut right at your cursor — complete with an anti-lasso hold-dwell guard (`300 ms` default).
+- **Radial Target-Size Petals**: Dragging onto the donut fans out instant targets (`50 KB`, `100 KB`, `200 KB`, `500 KB`, `1 MB`, plus `Smallest` and saved `Custom` KB/MB). Drop into the center hole to cancel cleanly.
+- **Instant Unsupported-Format Feedback**: Hovering an unsupported file or folder over the donut immediately greys out the ring and displays `"Unsupported format"` before you drop.
+- **Icon-Only Quick Action Wings**: Drag the donut core slightly to reveal clean, icon-only radial action wings (**Settings**, **Hide SMOL**, **Quit SMOL** — active label shown in the donut center), or keep dragging past the wings to reposition and pin the donut.
+- **Local-First & Non-Destructive**: Zero cloud uploads, zero telemetry. Outputs always write via temporary files first and save safely as `<name>_<target>.<ext>` (never overwriting originals).
+- **Strict Target Ceiling & Quality Profiles**: Searches quality/bitrate levels before gently downscaling, skips files already within target, keeps the original if re-encoding wouldn't reduce size, and reports honestly if a target cannot be reached without hurting legibility.
+
+---
+
+## Supported File Formats
+
+| Category | Formats | Local Engine | How SMOL Compresses |
+| --- | --- | --- | --- |
+| **Images** | `JPG`, `JPEG`, `PNG`, `WEBP`, `AVIF`, `GIF` (static & animated), `TIFF` | **Pillow** (Built-in) | Quality search, palette quantization (`PNG`/`GIF`), lossless `tiff_deflate`/JPEG-TIFF, and `LANCZOS` scaling when needed |
+| **PDFs** | `PDF` | **Ghostscript** (`gs`) | Multi-step `pdfwrite` downsampling (`printer` → `ebook` → `screen` → `compact` tiers) |
+| **Documents & E-Books** | `DOCX`, `PPTX`, `XLSX`, `ODT`, `ODS`, `ODP`, `EPUB`, `SVG` | **Built-in ZIP & XML** | Optimizes embedded raster images in-place inside Office/ODF/EPUB containers + Deflate-9 repack; losslessly minifies SVG XML |
+| **Archives** | `ZIP` | **Built-in `zipfile`** | Lossless Deflate level-9 repacking preserving archive structure and timestamps |
+| **Audio & Video** | `MP4`, `MOV`, `MKV`, `WEBM`, `MP3`, `M4A`, `OGG`, `OPUS` | **FFmpeg** (`ffmpeg`) | Duration-aware target bitrate calculation, H.264/VP9 CRF profiles, and AAC/MP3/Vorbis/Opus audio optimization |
+
+---
 
 ## Requirements
-- Python 3.8+
-- `PyQt5 >= 5.15.0`
-- `Pillow >= 9.0.0`
-- `pynput >= 1.7.0`
-- **Ghostscript** for PDF compression:
-  - Linux: install `ghostscript` (`sudo apt install ghostscript`) or place a portable `gs` binary in `binaries/linux/`.
-  - Windows: install Ghostscript or place `gswin64c.exe` and its DLLs in `binaries/windows/`.
+
+- **Python**: `3.8+`
+- **Python packages** (`requirements.txt`):
+  - `PyQt5 >= 5.15.0`
+  - `Pillow >= 9.0.0` (Pillow 11+ recommended for native `AVIF`)
+  - `pynput >= 1.7.0`
+- **Optional external engines** (auto-detected from `binaries/` first, then system `PATH`):
+  - **Ghostscript** for `.pdf` compression:
+    - Linux: `sudo apt install ghostscript` (or place `gs` in `binaries/linux/`)
+    - Windows: install Ghostscript or place `gswin64c.exe` + DLLs in `binaries/windows/`
+  - **FFmpeg** for audio/video compression:
+    - Linux: `sudo apt install ffmpeg` (or place `ffmpeg` / `ffprobe` in `binaries/linux/`)
+    - Windows: install FFmpeg or place `ffmpeg.exe` / `ffprobe.exe` in `binaries/windows/`
+
+---
 
 ## Running from Source
 
-Use the canonical project virtual environment (`venv/`) so `PyQt5`, `Pillow`, `pynput`, and `python-xlib` resolve consistently instead of mixing system `python3` packages:
+Use the project's canonical virtual environment (`venv/`) so `PyQt5`, `Pillow`, `pynput`, and `python-xlib` resolve consistently:
 
 ```bash
 python3 -m venv venv
@@ -45,35 +80,68 @@ pip install -e .
 smol
 ```
 
-> **Note**: If `PYTHONPATH=src python3 -m smol.main` is accidentally invoked with system `/usr/bin/python3` when `venv/` exists at the repository root, SMOL automatically detects missing runtime packages (`pynput`, `Xlib`, `PyQt5`, `Pillow`) and re-launches with `venv/bin/python3` (disable with `SMOL_NO_VENV_REEXEC=1`).
+> **Note**: If `PYTHONPATH=src python3 -m smol.main` is invoked with system `/usr/bin/python3` when `venv/` exists at the repo root, SMOL automatically detects missing runtime packages and re-launches with `venv/bin/python3` (disable with `SMOL_NO_VENV_REEXEC=1`).
+
+---
+
+## Everyday Workflows
+
+1. **Quick Floating Drop (Global)**: Hold `Ctrl` + drag any supported file on your desktop → hover onto a radial petal (`50 KB` – `1 MB`, `Smallest`, or `Custom`) → release to compress.
+2. **Pinned Mode (`Summon SMOL` / `Ctrl+Shift+S`)**: Click **Summon SMOL** in the dashboard or system tray to keep the donut pinned on screen for repeated drag-and-drop batches.
+3. **Quick Actions & Repositioning**: Drag the donut core slightly to fan out the icon-only **Settings**, **Hide SMOL**, and **Quit SMOL** wings, or drag further past them (or double-click + drag) to move the donut anywhere on screen.
+4. **Dashboard Navigation**:
+   - **Overview**: Quick 3-step summary, active defaults, and supported formats at a glance.
+   - **Presets & Formats**: Configure per-category target ceilings, quality profiles, EXIF preservation, output suffix (`_smol`), and output folder.
+   - **Activity & Results**: Track live batch progress and open compressed files/folders with savings metrics.
+   - **Donut & Shortcuts**: Customize trigger key, hold-dwell delay, theme (`Auto` / `Dark` / `Light`), donut scale (`70%` – `150%`), and placement.
+   - **Engines & About**: Live status of Pillow, Ghostscript, built-in ZIP/XML engine, and FFmpeg.
 
 Configuration is stored locally at:
 - **Linux**: `~/.config/smol/config.json`
 - **Windows**: `%APPDATA%\SMOL\config.json`
 
+---
+
+## Brand Identity & Assets
+
+SMOL's visual identity (`assets/`) uses the signature **Indigo (`#6366F1`) → Sky Cyan (`#38BDF8`)** donut palette on **Obsidian (`#13141A`)** with bundled **Cantarell** typography (`SIL OFL 1.1`):
+
+- `assets/icons/` — App icons (`smol_app_icon*.png`, `smol.ico`, `smol_mark.svg`), tray icon (`smol_tray.png`), donut mark (`smol_donut_ring.png`)
+- `assets/brand/` — Hero banner (`smol_hero_banner.png`), dark/light wordmarks (`smol_wordmark_{dark,light}.{png,svg}`), `brand_guidelines.md`
+- `assets/social/` — GitHub social preview (`1280x640`), X avatar & header (`400x400`, `1500x500`), Instagram avatar, post & story (`320x320`, `1080x1080`, `1080x1920`)
+- `assets/fonts/` — Bundled `Cantarell` font weights (`Regular`, `Bold`, `ExtraBold`)
+
+All brand assets can be regenerated reproducibly via:
+
+```bash
+QT_QPA_PLATFORM=offscreen ./venv/bin/python build/scripts/generate_assets.py
+```
+
+---
+
 ## Platform Support Status
 
 | Platform | Status | Notes |
 | --- | --- | --- |
-| **Linux Mint (X11)** | **Tested** | Verified with the current `unittest` suite and local runtime checks. |
-| **Linux (Wayland)** | **Limited** | Global key hooks and global window positioning are restricted by Wayland security policies (see below). |
-| **Windows 7 / 10 / 11** | **Untested / Experimental** | Not yet live-tested on Windows machines. Users building or running on Windows should verify `PyQt5`, `Pillow`, `pynput`, and bundled/installed Ghostscript (`gswin64c.exe` / `gs`) on their target OS version. |
+| **Linux Mint (X11)** | **Tested** | Verified with the `unittest` suite and local runtime checks (global trigger + drag, radial donut, Pillow, Ghostscript, FFmpeg). |
+| **Linux (Wayland)** | **Limited** | Global key hooks and global window positioning are restricted by Wayland compositor security. SMOL detects Wayland automatically and supports manual **Summon SMOL** (`Ctrl+Shift+S`). |
+| **Windows 7 / 10 / 11** | **Untested / Experimental** | Windows hooks and build scripts are included, pending live hardware verification. Note that Windows UIPI blocks drag-and-drop from elevated windows into standard-privilege apps. |
 
-## Platform Notes
-- **Linux X11 vs. Wayland**: Global key-hold detection and cursor tracking work natively on X11. Under Wayland, OS security policies restrict background key hooks and global window positioning; SMOL detects Wayland automatically, explains the constraint in the UI, and lets you drop files directly into the main window, pick files via the file dialog, or press `Ctrl+Shift+S` inside the app to toggle the donut.
-- **Windows 7 / 10 / 11 (Experimental)**: Windows support is currently untested on live Windows hardware. Note that Windows UIPI blocks drag-and-drop from elevated ("Run as Administrator") windows into standard-privilege applications—use the in-app **Choose Files…** picker if dragging from an elevated window. Also note that `PyQt5 >= 5.15` / `Pillow` / `pynput` wheel compatibility on older Python/Windows 7 setups should be verified locally on the target machine.
+---
 
 ## Running Tests
 
 ```bash
-PYTHONPATH=src python3 -m unittest discover -s tests -v
+PYTHONPATH=src ./venv/bin/python -m unittest discover -s tests -v
 ```
 
 For headless environments without an X11 display:
 
 ```bash
-QT_QPA_PLATFORM=offscreen PYTHONPATH=src python3 -m unittest discover -s tests -v
+QT_QPA_PLATFORM=offscreen PYTHONPATH=src ./venv/bin/python -m unittest discover -s tests -v
 ```
+
+---
 
 ## Packaging Standalone Executables
 
@@ -85,4 +153,4 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=src python3 -m unittest discover -s tests -
   ```powershell
   .\build\scripts\build_windows.ps1
   ```
-Both scripts output the packaged application into `dist/smol/`.
+Both scripts bundle `assets/` and `binaries/` into `dist/smol/`.

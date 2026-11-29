@@ -22,6 +22,7 @@ from smol.config.store import (
     format_trigger_key_label,
     normalize_trigger_key,
 )
+from smol.ui.main_window import BrandDonutMark
 
 
 class OnboardingView(QDialog):
@@ -31,7 +32,7 @@ class OnboardingView(QDialog):
         super().__init__(parent)
         self._config = deepcopy(config)
         self.setWindowTitle("Welcome to SMOL")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(540)
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -39,12 +40,17 @@ class OnboardingView(QDialog):
         layout.setContentsMargins(24, 24, 24, 20)
         layout.setSpacing(16)
 
+        brand_hdr = QHBoxLayout()
+        brand_hdr.setSpacing(12)
+        brand_hdr.addWidget(BrandDonutMark(size=40), 0, Qt.AlignVCenter)
         header = QLabel("Hold. Drag. Drop. SMOL.")
         header.setObjectName("TitleLabel")
-        layout.addWidget(header)
+        brand_hdr.addWidget(header, 1, Qt.AlignVCenter)
+        layout.addLayout(brand_hdr)
 
         sub = QLabel(
-            "Instant, local-first compression for JPG, PNG, WEBP, and PDF files. "
+            "Instant, local-first compression for images (JPG, PNG, WEBP, AVIF, GIF, TIFF), "
+            "PDFs, Office docs & EPUBs, SVG, ZIPs, and audio/video. "
             "No accounts, no uploads, and your originals are never overwritten."
         )
         sub.setObjectName("SubtitleLabel")

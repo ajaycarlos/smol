@@ -40,20 +40,21 @@ from smol.config.store import (
     normalize_trigger_key,
 )
 from smol.ui.donut_overlay import DonutOverlay, DonutState
-from smol.utils.binary_resolver import get_ghostscript_info
+from smol.utils.binary_resolver import get_ffmpeg_info, get_ghostscript_info
 
 
 class _MediaSettingsTab(QWidget):
-    """Reusable settings panel for either Images or PDFs."""
+    """Reusable settings panel for Images, PDFs, Documents/Archives, or Audio/Video."""
 
     def __init__(
         self,
         section_data: Dict[str, Any],
-        is_image: bool,
+        category: str = "image",
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
-        self.is_image = is_image
+        self.category = category
+        self.is_image = category == "image"
         self._build_ui(section_data)
 
     def _build_ui(self, data: Dict[str, Any]) -> None:
@@ -141,11 +142,11 @@ class _MediaSettingsTab(QWidget):
         layout.addWidget(self.quality_combo)
 
         self.preserve_meta_cb: Optional[QCheckBox] = None
-        if self.is_image:
+        if self.category == "image":
             self.preserve_meta_cb = QCheckBox("Preserve EXIF camera metadata (increases file size slightly)")
             self.preserve_meta_cb.setChecked(bool(data.get("preserve_metadata", False)))
             layout.addWidget(self.preserve_meta_cb)
-        else:
+        elif self.category == "pdf":
             gs_path, gs_ver = get_ghostscript_info()
             gs_banner = QFrame()
             gs_banner.setObjectName("StatusBanner")
@@ -163,6 +164,41 @@ class _MediaSettingsTab(QWidget):
             gs_lbl.setWordWrap(True)
             gs_layout.addWidget(gs_lbl)
             layout.addWidget(gs_banner)
+        elif self.category == "document":
+            doc_banner = QFrame()
+            doc_banner.setObjectName("StatusBanner")
+            doc_layout = QVBoxLayout(doc_banner)
+            doc_layout.setContentsMargins(10, 8, 10, 8)
+            doc_lbl = QLabel(
+                "Built-in container engine optimizes embedded images in DOCX, PPTX, XLSX, ODT, "
+                "ODS, ODP, and EPUB, minifies SVG XML, and repacks ZIP archives at Deflate level 9."
+            )
+            doc_lbl.setObjectName("SubtitleLabel")
+            doc_lbl.setWordWrap(True)
+            doc_layout.addWidget(doc_lbl)
+            layout.addWidget(doc_banner)
+        elif self.category == "media":
+            ff_path, ff_ver = get_ffmpeg_info()
+            ff_banner = QFrame()
+            ff_banner.setObjectName("StatusBanner")
+            ff_layout = QVBoxLayout(ff_banner)
+            ff_layout.setContentsMargins(10, 8, 10, 8)
+            if ff_path:
+                txt = (
+                    f"FFmpeg detected: {ff_path}"
+                    + (f" (v{ff_ver})" if ff_ver else "")
+                    + " — supports MP4, MOV, MKV, WEBM, MP3, M4A, OGG, and OPUS."
+                )
+            else:
+                txt = (
+                    "FFmpeg not found. Install FFmpeg or place bundled binary "
+                    "in binaries/ to enable audio and video compression."
+                )
+            ff_lbl = QLabel(txt)
+            ff_lbl.setObjectName("SubtitleLabel")
+            ff_lbl.setWordWrap(True)
+            ff_layout.addWidget(ff_lbl)
+            layout.addWidget(ff_banner)
 
         layout.addStretch()
         self.target_mode_radio.toggled.connect(self._sync_enabled_state)
@@ -387,13 +423,17 @@ class PreferencesView(QDialog):
         root.setSpacing(12)
 
         tabs = QTabWidget()
-        self.image_tab = _MediaSettingsTab(self._config.get("image", {}), is_image=True)
-        self.pdf_tab = _MediaSettingsTab(self._config.get("pdf", {}), is_image=False)
+        self.image_tab = _MediaSettingsTab(self._config.get("image", {}), category="image")
+        self.pdf_tab = _MediaSettingsTab(self._config.get("pdf", {}), category="pdf")
+        self.document_tab = _MediaSettingsTab(self._config.get("document", {}), category="document")
+        self.media_tab = _MediaSettingsTab(self._config.get("media", {}), category="media")
         self.donut_tab = self._build_donut_tab()
         self.general_tab = self._build_general_tab()
 
         tabs.addTab(self.image_tab, "Images")
         tabs.addTab(self.pdf_tab, "PDFs")
+        tabs.addTab(self.document_tab, "Docs & ZIP")
+        tabs.addTab(self.media_tab, "Audio & Video")
         tabs.addTab(self.donut_tab, "Donut & Preview")
         tabs.addTab(self.general_tab, "General & Hotkey")
         root.addWidget(tabs)
@@ -766,7 +806,9 @@ class PreferencesView(QDialog):
         cfg["show_notifications"] = self.notifications_cb.isChecked()
         cfg["image"] = self.image_tab.to_dict()
         cfg["pdf"] = self.pdf_tab.to_dict()
-        for media_key in ("image", "pdf"):
+        cfg["document"] = self.document_tab.to_dict()
+        cfg["media"] = self.media_tab.to_dict()
+        for media_key in ("image", "pdf", "document", "media"):
             sec = cfg[media_key]
             if sec.get("preset") == "Custom":
                 cfg["custom_target"] = {

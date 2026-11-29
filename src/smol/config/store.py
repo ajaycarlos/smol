@@ -219,8 +219,10 @@ def apply_custom_target_to_config(
         "target_bytes": target_bytes,
         "configured": True,
     }
-    for key in ("image", "pdf"):
+    for key in ("image", "pdf", "document", "media"):
         section = dict(updated.get(key, {}))
+        if not section:
+            continue
         section["custom_value"] = clean_val
         section["custom_unit"] = clean_unit
         if section.get("preset") == "Custom":
@@ -297,6 +299,14 @@ def sanitize_config(data: Dict[str, Any]) -> Dict[str, Any]:
     merged["pdf"] = _sanitize_media_section(
         merged.get("pdf", {}) if isinstance(merged.get("pdf"), dict) else {},
         DEFAULT_CONFIG["pdf"],
+    )
+    merged["document"] = _sanitize_media_section(
+        merged.get("document", {}) if isinstance(merged.get("document"), dict) else {},
+        DEFAULT_CONFIG["document"],
+    )
+    merged["media"] = _sanitize_media_section(
+        merged.get("media", {}) if isinstance(merged.get("media"), dict) else {},
+        DEFAULT_CONFIG["media"],
     )
     merged["custom_target"] = _sanitize_custom_target(
         merged.get("custom_target", {}) if isinstance(merged.get("custom_target"), dict) else {},

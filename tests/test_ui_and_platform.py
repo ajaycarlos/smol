@@ -2030,6 +2030,144 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(picked.key, "50KB")  # type: ignore[union-attr]
         controller.stop()
 
+    def test_action_wing_text_wrapping_is_stable_across_pulse_animation(self) -> None:
+        from PyQt5.QtGui import QImage, QPainter
+
+        for scale in (0.75, 1.0, 1.35):
+            donut = DonutOverlay(size_scale=scale)
+            donut.summon(manual_pinned=True)
+            donut._scale_current = 1.0
+            donut._action_drag_active = True
+            donut._action_progress = 1.0
+
+            for label, sub in (("Quit SMOL", "Close app"), ("Hide SMOL", "Hide donut"), ("Settings", "Preferences")):
+                donut._status_title = label
+                donut._status_subtitle = sub
+                observed_layouts = []
+                orig_compute = donut.compute_inner_text_layout
+
+                def capture_layout(*args, **kwargs):
+                    res = orig_compute(*args, **kwargs)
+                    observed_layouts.append(res)
+                    return res
+
+                img = QImage(donut.width(), donut.height(), QImage.Format_ARGB32_Premultiplied)
+                with patch.object(donut, "compute_inner_text_layout", side_effect=capture_layout):
+                    for step in range(36):
+                        donut._phase = (step / 36.0) * math.tau
+                        painter = QPainter(img)
+                        cx, cy = donut._core_center()
+                        donut.render_overlay_contents(painter, cx, cy, include_hit_backing=False)
+                        painter.end()
+
+                self.assertEqual(len(observed_layouts), 36)
+                first = observed_layouts[0]
+                for layout in observed_layouts[1:]:
+                    self.assertEqual(layout.title_flags, first.title_flags)
+                    self.assertAlmostEqual(layout.title_font.pointSizeF(), first.title_font.pointSizeF(), places=4)
+                    self.assertAlmostEqual(layout.title_rect.height(), first.title_rect.height(), places=4)
+            donut.hide_overlay()
+
+    def test_action_wings_render_icon_only_without_floating_text_pills(self) -> None:
+        from PyQt5.QtGui import QImage, QPainter
+
+        donut = DonutOverlay()
+        donut.summon(manual_pinned=True)
+        donut._action_drag_active = True
+        donut._action_progress = 1.0
+        img = QImage(donut.width(), donut.height(), QImage.Format_ARGB32_Premultiplied)
+
+        for idx, wing in enumerate(donut.action_wings):
+            donut._hovered_action_index = idx
+            donut._action_hover_weights = [1.0 if i == idx else 0.0 for i in range(len(donut.action_wings))]
+            donut._status_title = wing.label
+            donut._status_subtitle = wing.subtitle
+
+            painter = QPainter(img)
+            with patch.object(painter, "drawText") as mock_text, patch.object(painter, "drawRoundedRect") as mock_pill:
+                cx, cy = donut._core_center()
+                donut._paint_action_wings(painter, cx, cy)
+            painter.end()
+            self.assertEqual(mock_text.call_count, 0)
+            self.assertEqual(mock_pill.call_count, 0)
+        donut.hide_overlay()
+
+    def test_unsupported_file_hover_greys_out_donut_and_recovers_on_leave(self) -> None:
+        txt_file = self.root / "notes.txt"
+        txt_file.write_text("plain text", encoding="utf-8")
+        folder = self.root / "subfolder"
+        folder.mkdir()
+
+        donut = DonutOverlay()
+        donut.summon(manual_pinned=True)
+        dropped = []
+        donut.files_dropped.connect(lambda p: dropped.append(p))
+
+        cx, cy = donut._core_center()
+        center_pt = QPoint(int(round(cx)), int(round(cy)))
+
+        for bad_path in (txt_file, folder):
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(str(bad_path))])
+
+            donut.dragEnterEvent(QDragEnterEvent(center_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+            self.assertEqual(donut.state, DonutState.UNSUPPORTED)
+            self.assertEqual(donut._status_title, "Unsupported format")
+            self.assertFalse(donut.is_drag_active)
+            self.assertNotEqual(donut._radial_anim.endValue(), 1.0)
+            donut.repaint()
+
+            donut.dragMoveEvent(QDragMoveEvent(center_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+            self.assertEqual(donut.state, DonutState.UNSUPPORTED)
+            self.assertEqual(donut._status_title, "Unsupported format")
+
+            # Moving away restores summoned state cleanly
+            donut.dragLeaveEvent(QDragLeaveEvent())
+            self.assertEqual(donut.state, DonutState.SUMMONED)
+            self.assertEqual(donut._status_title, "SMOL")
+            self.assertEqual(donut._status_subtitle, "Drop file")
+
+        # Dropping unsupported file does NOT queue compression
+        bad_mime = QMimeData()
+        bad_mime.setUrls([QUrl.fromLocalFile(str(txt_file))])
+        donut.dragEnterEvent(QDragEnterEvent(center_pt, Qt.CopyAction, bad_mime, Qt.LeftButton, Qt.NoModifier))
+        donut.dropEvent(QDropEvent(center_pt, Qt.CopyAction, bad_mime, Qt.LeftButton, Qt.NoModifier))
+        self.assertEqual(dropped, [])
+        donut.hide_overlay()
+
+    def test_main_window_brand_lockup_and_assets_present(self) -> None:
+        from smol.utils.resources import get_asset_path
+
+        store = ConfigStore(self.root / "brand_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+        mw = controller.main_window
+
+        self.assertTrue(hasattr(mw, "brand_logo_widget"))
+        self.assertTrue(hasattr(mw, "brand_wordmark_lbl"))
+        self.assertEqual(mw.brand_wordmark_lbl.text(), "SMOL")
+
+        for rel in (
+            ("fonts", "Cantarell-ExtraBold.otf"),
+            ("icons", "smol_app_icon.png"),
+            ("icons", "smol_tray.png"),
+            ("icons", "smol.ico"),
+            ("icons", "smol_mark.svg"),
+            ("brand", "smol_hero_banner.png"),
+            ("brand", "smol_wordmark_dark.png"),
+            ("brand", "smol_wordmark_light.png"),
+            ("social", "github_social_preview.png"),
+            ("social", "x_profile_400x400.png"),
+            ("social", "x_header_1500x500.png"),
+            ("social", "instagram_profile_320x320.png"),
+            ("social", "instagram_post_1080x1080.png"),
+            ("social", "instagram_story_1080x1920.png"),
+        ):
+            p = get_asset_path(*rel)
+            self.assertTrue(p.is_file(), f"Missing asset: {p}")
+
+        controller.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

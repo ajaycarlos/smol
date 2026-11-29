@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="smolGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1A1C28"/>
+      <stop offset="100%" stop-color="#101117"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="110" fill="url(#cardBg)" stroke="#818CF8" stroke-opacity="0.45" stroke-width="4"/>
+  <circle cx="256" cy="256" r="110" fill="#14182A"/>
+  <circle cx="256" cy="256" r="134" fill="none" stroke="url(#smolGrad)" stroke-width="46" stroke-linecap="round"/>
+  <circle cx="256" cy="256" r="134" fill="none" stroke="#22D3EE" stroke-width="46" stroke-dasharray="190 660" stroke-dashoffset="120" stroke-linecap="round" opacity="0.72"/>
+</svg>
