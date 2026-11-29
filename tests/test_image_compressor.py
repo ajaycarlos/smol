@@ -343,6 +343,67 @@ class TestImageCompressor(unittest.TestCase):
         self.assertLessEqual(out_guard.stat().st_size, 50 * 1000)
         self.assertEqual(len(self.temp_mgr._paths), 0)
 
+    def test_smallest_mode_pushes_300kb_image_below_50kb_without_stopping_early(self) -> None:
+        src = _make_textured_image(
+            self.root / "around_300kb.jpg",
+            size=(1800, 1350),
+            fmt="JPEG",
+            quality=97,
+        )
+        orig_size = src.stat().st_size
+        self.assertGreater(orig_size, 250 * 1000)
+
+        out_smallest = self.root / "around_300kb_smallest.jpg"
+        res_small = self.compressor.compress_job(
+            CompressionJob(source_path=src, output_path=out_smallest, file_type=FileType.IMAGE),
+            CompressionSettings(
+                mode=CompressionMode.SMALLEST,
+                quality_preference=QualityPreference.BALANCED,
+            ),
+        )
+        self.assertEqual(res_small.status, JobStatus.SUCCESS)
+        self.assertTrue(out_smallest.exists())
+        self.assertLess(res_small.compressed_size, 50 * 1000)
+
+        # Also verify ~20KB tight compression is achievable cleanly on textured JPEG & PNG
+        out_20kb_jpg = self.root / "around_300kb_20KB.jpg"
+        res_20_jpg = self.compressor.compress_job(
+            CompressionJob(source_path=src, output_path=out_20kb_jpg, file_type=FileType.IMAGE),
+            CompressionSettings(
+                mode=CompressionMode.TARGET_SIZE,
+                target_bytes=20 * 1000,
+                quality_preference=QualityPreference.BALANCED,
+            ),
+        )
+        self.assertEqual(res_20_jpg.status, JobStatus.SUCCESS)
+        self.assertTrue(res_20_jpg.target_met)
+        self.assertLessEqual(out_20kb_jpg.stat().st_size, 20 * 1000)
+
+        rng_png = random.Random(79)
+        png_img = Image.new("RGBA", (1200, 900))
+        png_draw = ImageDraw.Draw(png_img)
+        for y in range(0, 900, 14):
+            for x in range(0, 1200, 14):
+                png_draw.rectangle(
+                    (x, y, x + 13, y + 13),
+                    fill=(rng_png.randint(0, 255), rng_png.randint(0, 255), rng_png.randint(0, 255), 255),
+                )
+        png_src = self.root / "tight_png.png"
+        png_img.save(str(png_src), "PNG", compress_level=1)
+        self.assertGreater(png_src.stat().st_size, 50 * 1000)
+        out_25kb_png = self.root / "tight_png_25KB.png"
+        res_25_png = self.compressor.compress_job(
+            CompressionJob(source_path=png_src, output_path=out_25kb_png, file_type=FileType.IMAGE),
+            CompressionSettings(
+                mode=CompressionMode.TARGET_SIZE,
+                target_bytes=25 * 1000,
+                quality_preference=QualityPreference.BALANCED,
+            ),
+        )
+        self.assertEqual(res_25_png.status, JobStatus.SUCCESS)
+        self.assertTrue(res_25_png.target_met)
+        self.assertLessEqual(out_25kb_png.stat().st_size, 25 * 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

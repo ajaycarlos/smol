@@ -130,8 +130,18 @@ class AppController(QObject):
             trigger_key_pressed_provider=self._is_trigger_key_pressed,
         )
         saved_pos = self.config.get("donut_position")
+        saved_offset = self.config.get("donut_core_offset")
+        core_offset = (
+            (int(saved_offset[0]), int(saved_offset[1]))
+            if isinstance(saved_offset, (list, tuple)) and len(saved_offset) == 2
+            else None
+        )
         if isinstance(saved_pos, (list, tuple)) and len(saved_pos) == 2:
-            self.donut.set_placed_position(int(saved_pos[0]), int(saved_pos[1]))
+            self.donut.set_placed_position(
+                int(saved_pos[0]),
+                int(saved_pos[1]),
+                core_offset=core_offset,
+            )
         self._sync_donut_custom_target()
         self.main_window = MainWindow()
         self.tray_icon: Optional[QSystemTrayIcon] = None
@@ -155,6 +165,7 @@ class AppController(QObject):
     def _connect_signals(self) -> None:
         self.donut.files_dropped_with_override.connect(self.enqueue_files)
         self.donut.custom_target_updated.connect(self._on_donut_custom_target_updated)
+        self.donut.custom_prompt_started.connect(self._on_custom_prompt_started)
         self.donut.position_changed.connect(self._on_donut_position_changed)
         self.donut.cancel_requested.connect(self._on_cancel_triggered)
         self.donut.visibility_changed.connect(self._on_donut_visibility_changed)
@@ -385,6 +396,11 @@ class AppController(QObject):
     def _on_donut_position_changed(self, x: int, y: int) -> None:
         updated = dict(self.config)
         updated["donut_position"] = [int(x), int(y)]
+        offset = self.donut.placed_core_offset
+        if offset is not None and (offset[0] != 0 or offset[1] != 0):
+            updated["donut_core_offset"] = [int(offset[0]), int(offset[1])]
+        else:
+            updated["donut_core_offset"] = None
         self.config = self.config_store.save(updated)
         self.main_window.update_config_summary(self.config)
 
@@ -392,6 +408,7 @@ class AppController(QObject):
         self.donut.reset_placed_position()
         updated = dict(self.config)
         updated["donut_position"] = None
+        updated["donut_core_offset"] = None
         self.config = self.config_store.save(updated)
         self.main_window.update_config_summary(self.config)
 
@@ -480,24 +497,34 @@ class AppController(QObject):
             return
         self.donut.summon(manual_pinned=False)
 
+    def _on_custom_prompt_started(self) -> None:
+        """Allow user to release the trigger key immediately once Custom is chosen."""
+        self._hover_release_grace.stop()
+        self.key_listener.cancel_hold()
+
     def _on_hold_ended(self) -> None:
         if self._stopping:
             return
-        if self.donut.state == DonutState.COMPRESSING or self.donut.is_manual_pinned:
+        if (
+            self.donut.state == DonutState.COMPRESSING
+            or self.donut.is_manual_pinned
+            or self.donut.is_awaiting_custom_input
+        ):
             return
         if self.donut.state == DonutState.HOVER_READY:
-            # Brief grace period in case Ctrl and mouse button are released together
-            self._hover_release_grace.start(350)
+            # Brief grace period in case trigger key and mouse button are released together on drop
+            self._hover_release_grace.start(260)
             return
         if self.donut.state == DonutState.SUMMONED:
-            self.donut.hide_overlay()
+            self.donut.dismiss_animated()
 
     def _hide_if_not_active(self) -> None:
         if (
             not self.donut.is_manual_pinned
+            and not self.donut.is_awaiting_custom_input
             and self.donut.state in (DonutState.SUMMONED, DonutState.HOVER_READY)
         ):
-            self.donut.hide_overlay()
+            self.donut.dismiss_animated()
 
     def _on_cancel_triggered(self) -> None:
         self._hover_release_grace.stop()
@@ -527,6 +554,8 @@ class AppController(QObject):
             clean_paths.append(path)
         if not clean_paths:
             return
+        self._hover_release_grace.stop()
+        self.key_listener.cancel_hold()
         self._pending_batches.append((clean_paths, target_override))
         if self._worker_thread is None:
             self._start_next_batch()

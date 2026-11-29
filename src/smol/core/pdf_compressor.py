@@ -1,8 +1,8 @@
 """PDF compression engine wrapping Ghostscript.
 
 Downsamples embedded images and optimizes font/content streams via Ghostscript
-pdfwrite presets, stopping as soon as the target size is met without needlessly
-degrading readability.
+pdfwrite presets, jumping aggressively past oversized presets for speed and
+enforcing strict target-size ceilings without needlessly degrading readability.
 """
 
 from pathlib import Path
@@ -23,6 +23,43 @@ from smol.utils.file_ops import GLOBAL_TEMP_MANAGER, TempFileManager, atomic_com
 from smol.utils.formatting import format_bytes
 
 
+def _gs_downsample_args(
+    settings_preset: str,
+    color_dpi: int,
+    gray_dpi: int,
+    mono_dpi: int,
+    jpeg_q: Optional[int] = None,
+    force_dct: bool = False,
+) -> List[str]:
+    args = [
+        f"-dPDFSETTINGS={settings_preset}",
+        "-dPassThroughJPEGImages=false",
+        "-dDownsampleColorImages=true",
+        "-dDownsampleGrayImages=true",
+        "-dDownsampleMonoImages=true",
+        "-dColorImageDownsampleType=/Bicubic",
+        "-dGrayImageDownsampleType=/Bicubic",
+        "-dColorImageDownsampleThreshold=1.0",
+        "-dGrayImageDownsampleThreshold=1.0",
+        "-dMonoImageDownsampleThreshold=1.0",
+        f"-dColorImageResolution={color_dpi}",
+        f"-dGrayImageResolution={gray_dpi}",
+        f"-dMonoImageResolution={mono_dpi}",
+        "-dCompressPages=true",
+        "-dAutoRotatePages=/None",
+    ]
+    if jpeg_q is not None:
+        args.append(f"-dJPEGQ={jpeg_q}")
+    if force_dct:
+        args.extend([
+            "-dAutoFilterColorImages=false",
+            "-dColorImageFilter=/DCTEncode",
+            "-dAutoFilterGrayImages=false",
+            "-dGrayImageFilter=/DCTEncode",
+        ])
+    return args
+
+
 class PDFCompressor:
     """Performs local PDF compression via Ghostscript."""
 
@@ -35,109 +72,16 @@ class PDFCompressor:
             "-dColorImageResolution=300",
             "-dGrayImageResolution=300",
             "-dMonoImageResolution=600",
+            "-dCompressPages=true",
         ],
-        "ebook": [
-            "-dPDFSETTINGS=/ebook",
-            "-dPassThroughJPEGImages=false",
-            "-dDownsampleColorImages=true",
-            "-dDownsampleGrayImages=true",
-            "-dDownsampleMonoImages=true",
-            "-dColorImageDownsampleThreshold=1.0",
-            "-dGrayImageDownsampleThreshold=1.0",
-            "-dColorImageResolution=150",
-            "-dGrayImageResolution=150",
-            "-dMonoImageResolution=300",
-        ],
-        "medium": [
-            "-dPDFSETTINGS=/ebook",
-            "-dPassThroughJPEGImages=false",
-            "-dDownsampleColorImages=true",
-            "-dDownsampleGrayImages=true",
-            "-dDownsampleMonoImages=true",
-            "-dColorImageDownsampleType=/Bicubic",
-            "-dGrayImageDownsampleType=/Bicubic",
-            "-dColorImageDownsampleThreshold=1.0",
-            "-dGrayImageDownsampleThreshold=1.0",
-            "-dColorImageResolution=110",
-            "-dGrayImageResolution=110",
-            "-dMonoImageResolution=200",
-            "-dJPEGQ=70",
-        ],
-        "screen": [
-            "-dPDFSETTINGS=/screen",
-            "-dPassThroughJPEGImages=false",
-            "-dDownsampleColorImages=true",
-            "-dDownsampleGrayImages=true",
-            "-dDownsampleMonoImages=true",
-            "-dColorImageDownsampleType=/Bicubic",
-            "-dGrayImageDownsampleType=/Bicubic",
-            "-dColorImageDownsampleThreshold=1.0",
-            "-dGrayImageDownsampleThreshold=1.0",
-            "-dColorImageResolution=72",
-            "-dGrayImageResolution=72",
-            "-dMonoImageResolution=150",
-            "-dJPEGQ=60",
-        ],
-        "compact": [
-            "-dPDFSETTINGS=/screen",
-            "-dPassThroughJPEGImages=false",
-            "-dDownsampleColorImages=true",
-            "-dDownsampleGrayImages=true",
-            "-dDownsampleMonoImages=true",
-            "-dColorImageDownsampleType=/Bicubic",
-            "-dGrayImageDownsampleType=/Bicubic",
-            "-dColorImageDownsampleThreshold=1.0",
-            "-dGrayImageDownsampleThreshold=1.0",
-            "-dColorImageResolution=60",
-            "-dGrayImageResolution=60",
-            "-dMonoImageResolution=120",
-            "-dJPEGQ=45",
-        ],
-        "tight": [
-            "-dPDFSETTINGS=/screen",
-            "-dPassThroughJPEGImages=false",
-            "-dDownsampleColorImages=true",
-            "-dDownsampleGrayImages=true",
-            "-dDownsampleMonoImages=true",
-            "-dColorImageDownsampleType=/Bicubic",
-            "-dGrayImageDownsampleType=/Bicubic",
-            "-dColorImageDownsampleThreshold=1.0",
-            "-dGrayImageDownsampleThreshold=1.0",
-            "-dColorImageResolution=50",
-            "-dGrayImageResolution=50",
-            "-dMonoImageResolution=100",
-            "-dJPEGQ=32",
-        ],
-        "ultra_compact": [
-            "-dPDFSETTINGS=/screen",
-            "-dPassThroughJPEGImages=false",
-            "-dDownsampleColorImages=true",
-            "-dDownsampleGrayImages=true",
-            "-dDownsampleMonoImages=true",
-            "-dColorImageDownsampleType=/Bicubic",
-            "-dGrayImageDownsampleType=/Bicubic",
-            "-dColorImageDownsampleThreshold=1.0",
-            "-dGrayImageDownsampleThreshold=1.0",
-            "-dColorImageResolution=40",
-            "-dGrayImageResolution=40",
-            "-dMonoImageResolution=96",
-            "-dJPEGQ=24",
-        ],
-        "micro": [
-            "-dPDFSETTINGS=/screen",
-            "-dPassThroughJPEGImages=false",
-            "-dDownsampleColorImages=true",
-            "-dDownsampleGrayImages=true",
-            "-dDownsampleMonoImages=true",
-            "-dColorImageDownsampleType=/Bicubic",
-            "-dGrayImageDownsampleType=/Bicubic",
-            "-dColorImageDownsampleThreshold=1.0",
-            "-dGrayImageDownsampleThreshold=1.0",
-            "-dColorImageResolution=32",
-            "-dGrayImageResolution=32",
-            "-dMonoImageResolution=72",
-            "-dJPEGQ=20",
-        ],
+        "ebook": _gs_downsample_args("/ebook", 150, 150, 300),
+        "medium": _gs_downsample_args("/ebook", 110, 110, 200, jpeg_q=70),
+        "screen": _gs_downsample_args("/screen", 72, 72, 150, jpeg_q=60, force_dct=True),
+        "compact": _gs_downsample_args("/screen", 58, 58, 120, jpeg_q=44, force_dct=True),
+        "tight": _gs_downsample_args("/screen", 48, 48, 100, jpeg_q=32, force_dct=True),
+        "ultra_compact": _gs_downsample_args("/screen", 38, 38, 96, jpeg_q=22, force_dct=True),
+        "micro": _gs_downsample_args("/screen", 30, 30, 72, jpeg_q=18, force_dct=True),
+        "nano": _gs_downsample_args("/screen", 24, 24, 60, jpeg_q=14, force_dct=True),
     }
 
     _PROFILES_BY_PREF: Dict[QualityPreference, List[str]] = {
@@ -157,13 +101,13 @@ class PDFCompressor:
     _FALLBACK_PROFILES_BY_PREF: Dict[QualityPreference, List[str]] = {
         QualityPreference.HIGH_READABILITY: ["screen", "compact"],
         QualityPreference.BALANCED: ["tight", "ultra_compact"],
-        QualityPreference.MAX_COMPACT: ["micro"],
+        QualityPreference.MAX_COMPACT: ["micro", "nano"],
     }
 
     _SMALLEST_PRESETS: Dict[QualityPreference, List[str]] = {
         QualityPreference.HIGH_READABILITY: ["ebook", "medium"],
-        QualityPreference.BALANCED: ["ebook", "screen", "compact", "tight"],
-        QualityPreference.MAX_COMPACT: ["screen", "compact", "tight", "ultra_compact"],
+        QualityPreference.BALANCED: ["compact", "ultra_compact", "micro"],
+        QualityPreference.MAX_COMPACT: ["ultra_compact", "micro", "nano"],
     }
 
     @staticmethod
@@ -254,6 +198,15 @@ class PDFCompressor:
             if settings.mode == CompressionMode.TARGET_SIZE
             else []
         )
+
+        # Skip high-DPI presets when target requires heavy size reduction
+        if settings.mode == CompressionMode.TARGET_SIZE and original_size > 0:
+            ratio = settings.target_bytes / float(original_size)
+            if ratio < 0.14 and len(presets) > 2:
+                presets = [p for p in presets if p not in ("printer", "ebook")]
+            elif ratio < 0.45 and "printer" in presets and len(presets) > 1:
+                presets = [p for p in presets if p != "printer"]
+
         search_ceiling = self._search_ceiling(settings.target_bytes)
 
         temp_candidates: List[Path] = []
@@ -274,7 +227,9 @@ class PDFCompressor:
                 nonlocal best_under_temp, best_under_size, best_under_preset
                 nonlocal last_error
 
-                for idx, preset_name in enumerate(preset_list):
+                idx = 0
+                while idx < len(preset_list):
+                    preset_name = preset_list[idx]
                     if is_cancelled and is_cancelled():
                         job.output_path = None
                         job.status = JobStatus.CANCELLED
@@ -287,13 +242,17 @@ class PDFCompressor:
                     temp_path = self.temp_manager.create_temp_file(suffix=".pdf")
                     temp_candidates.append(temp_path)
 
-                    ok, err = self._run_ghostscript(
-                        gs_bin=gs_bin,
-                        input_path=source_path,
-                        output_path=temp_path,
-                        preset_name=preset_name,
-                        is_cancelled=is_cancelled,
-                    )
+                    try:
+                        ok, err = self._run_ghostscript(
+                            gs_bin=gs_bin,
+                            input_path=source_path,
+                            output_path=temp_path,
+                            preset_name=preset_name,
+                            is_cancelled=is_cancelled,
+                        )
+                    except KeyError:
+                        idx += 1
+                        continue
 
                     if is_cancelled and is_cancelled():
                         job.output_path = None
@@ -303,12 +262,15 @@ class PDFCompressor:
 
                     if not ok:
                         last_error = err
+                        idx += 1
                         continue
 
                     if not temp_path.exists():
+                        idx += 1
                         continue
                     cand_size = temp_path.stat().st_size
                     if cand_size <= 0:
+                        idx += 1
                         continue
 
                     if best_size is None or cand_size < best_size:
@@ -328,6 +290,15 @@ class PDFCompressor:
                             best_under_temp = temp_path
                             best_under_size = cand_size
                             best_under_preset = preset_name
+                        # Fast skip: if still far above target, leap over the next minor step
+                        if (
+                            cand_size > settings.target_bytes * 2.1
+                            and idx + 2 < len(preset_list)
+                        ):
+                            idx += 2
+                            continue
+
+                    idx += 1
                 return False
 
             stopped = run_preset_list(presets, 0)
@@ -345,7 +316,8 @@ class PDFCompressor:
                     return job
 
             # Final safe-step fallback for BALANCED when output still exceeds target_bytes:
-            # only commit the deeper step if it strictly meets target_bytes.
+            # try micro (and nano if micro still exceeds target_bytes), only committing
+            # nano if it helps meet target_bytes or shrinks further cleanly.
             if (
                 settings.mode == CompressionMode.TARGET_SIZE
                 and not stopped
@@ -358,7 +330,11 @@ class PDFCompressor:
                 run_preset_list(["micro"], len(presets) + len(fallback_presets))
                 if job.status == JobStatus.CANCELLED:
                     return job
-                if best_under_temp is None:
+                if best_under_temp is None and best_size is not None and best_size > settings.target_bytes:
+                    run_preset_list(["nano"], len(presets) + len(fallback_presets) + 1)
+                    if job.status == JobStatus.CANCELLED:
+                        return job
+                if best_under_temp is None and (best_size is None or best_size >= prev_best[1]):
                     best_temp, best_size, best_preset = prev_best
 
             if best_under_temp is not None and best_under_size is not None:
@@ -378,34 +354,9 @@ class PDFCompressor:
 
             # Size regression guard
             if best_size >= original_size:
-                job.output_path = None
-                job.compressed_size = original_size
-                job.kept_smaller_original = True
-                job.strategy_used = f"kept_original_after_{best_preset}"
-                if settings.mode == CompressionMode.TARGET_SIZE:
-                    job.target_met = original_size <= settings.target_bytes
-                    job.status = JobStatus.WARNING if not job.target_met else JobStatus.SKIPPED
-                    if job.target_met:
-                        job.summary_message = (
-                            f"Kept original ({format_bytes(original_size)}): already within "
-                            f"{format_bytes(settings.target_bytes)} target."
-                        )
-                    else:
-                        job.summary_message = (
-                            f"Strict target of {format_bytes(settings.target_bytes)} was not reached: "
-                            f"kept original ({format_bytes(original_size)}) because Ghostscript could not "
-                            "reduce size further without hurting readability."
-                        )
-                else:
-                    job.target_met = True
-                    job.status = JobStatus.SKIPPED
-                    job.summary_message = (
-                        f"Kept original ({format_bytes(original_size)}): already optimally compressed."
-                    )
-                job.progress = 100
-                if progress_cb:
-                    progress_cb(100)
-                return job
+                return self._keep_original_result(
+                    job, settings, original_size, best_preset, progress_cb
+                )
 
             atomic_commit_file(best_temp, output_path)
             self.temp_manager.remove(best_temp)
@@ -419,34 +370,9 @@ class PDFCompressor:
                         output_path.unlink()
                 except OSError:
                     pass
-                job.output_path = None
-                job.compressed_size = original_size
-                job.kept_smaller_original = True
-                job.strategy_used = f"kept_original_after_{best_preset}"
-                if settings.mode == CompressionMode.TARGET_SIZE:
-                    job.target_met = original_size <= settings.target_bytes
-                    job.status = JobStatus.WARNING if not job.target_met else JobStatus.SKIPPED
-                    if job.target_met:
-                        job.summary_message = (
-                            f"Kept original ({format_bytes(original_size)}): already within "
-                            f"{format_bytes(settings.target_bytes)} target."
-                        )
-                    else:
-                        job.summary_message = (
-                            f"Strict target of {format_bytes(settings.target_bytes)} was not reached: "
-                            f"kept original ({format_bytes(original_size)}) because Ghostscript could not "
-                            "reduce size further without hurting readability."
-                        )
-                else:
-                    job.target_met = True
-                    job.status = JobStatus.SKIPPED
-                    job.summary_message = (
-                        f"Kept original ({format_bytes(original_size)}): already optimally compressed."
-                    )
-                job.progress = 100
-                if progress_cb:
-                    progress_cb(100)
-                return job
+                return self._keep_original_result(
+                    job, settings, original_size, best_preset, progress_cb
+                )
 
             job.output_path = output_path
             job.compressed_size = actual_size
@@ -490,6 +416,43 @@ class PDFCompressor:
             for candidate in temp_candidates:
                 self.temp_manager.remove(candidate)
 
+    @staticmethod
+    def _keep_original_result(
+        job: CompressionJob,
+        settings: CompressionSettings,
+        original_size: int,
+        best_preset: str,
+        progress_cb: Optional[Callable[[int], None]],
+    ) -> CompressionJob:
+        job.output_path = None
+        job.compressed_size = original_size
+        job.kept_smaller_original = True
+        job.strategy_used = f"kept_original_after_{best_preset}"
+        if settings.mode == CompressionMode.TARGET_SIZE:
+            job.target_met = original_size <= settings.target_bytes
+            job.status = JobStatus.WARNING if not job.target_met else JobStatus.SKIPPED
+            if job.target_met:
+                job.summary_message = (
+                    f"Kept original ({format_bytes(original_size)}): already within "
+                    f"{format_bytes(settings.target_bytes)} target."
+                )
+            else:
+                job.summary_message = (
+                    f"Strict target of {format_bytes(settings.target_bytes)} was not reached: "
+                    f"kept original ({format_bytes(original_size)}) because Ghostscript could not "
+                    "reduce size further without hurting readability."
+                )
+        else:
+            job.target_met = True
+            job.status = JobStatus.SKIPPED
+            job.summary_message = (
+                f"Kept original ({format_bytes(original_size)}): already optimally compressed."
+            )
+        job.progress = 100
+        if progress_cb:
+            progress_cb(100)
+        return job
+
     def compress(self, input_path: Path, output_path: Path, dpi: int = 150) -> bool:
         """Convenience method matching simple compress(input, output, dpi) signature."""
         pref = (
@@ -520,6 +483,8 @@ class PDFCompressor:
         preset_name: str,
         is_cancelled: Optional[Callable[[], bool]] = None,
     ) -> Tuple[bool, Optional[str]]:
+        if preset_name not in self._PRESET_ARGS:
+            return False, f"Unknown Ghostscript preset: {preset_name}"
         cmd = [
             str(gs_bin),
             "-sDEVICE=pdfwrite",

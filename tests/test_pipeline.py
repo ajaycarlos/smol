@@ -221,6 +221,44 @@ class TestCompressionPipeline(unittest.TestCase):
         self.assertEqual(res2.compressed_size, orig_size)
         self.assertFalse((self.root / "tiny_1KB_bloated.jpg").exists())
 
+    def test_oversized_output_is_verified_and_renamed_away_from_misleading_target_suffix(self) -> None:
+        src = self.root / "heavy_scan.jpg"
+        rng = random.Random(55)
+        im = Image.new("RGB", (1400, 1000))
+        draw = ImageDraw.Draw(im)
+        for _ in range(300):
+            x0, y0 = rng.randint(0, 1300), rng.randint(0, 900)
+            draw.rectangle((x0, y0, x0 + 80, y0 + 80), fill=(rng.randint(0, 255), 100, 180))
+        im.save(str(src), "JPEG", quality=98)
+        orig_size = src.stat().st_size
+        self.assertGreater(orig_size, 150 * 1000)
+
+        def fake_oversized_143kb(job, settings, progress_cb=None, is_cancelled=None):
+            job.output_path.write_bytes(b"\xff\xd8" + b"x" * 143_200)
+            job.compressed_size = 143_202
+            job.status = JobStatus.SUCCESS
+            job.target_met = True
+            return job
+
+        override_50kb = DropTargetOverride(
+            mode=CompressionMode.TARGET_SIZE,
+            target_bytes=50 * 1000,
+            label="50 KB",
+            size_suffix="_50KB",
+        )
+        with patch.object(self.pipeline.image_compressor, "compress_job", side_effect=fake_oversized_143kb):
+            res = self.pipeline.process_single(CompressionJob(source_path=src, target_override=override_50kb))
+
+        self.assertEqual(res.status, JobStatus.WARNING)
+        self.assertFalse(res.target_met)
+        self.assertIsNotNone(res.output_path)
+        self.assertTrue(res.output_path.exists())  # type: ignore[union-attr]
+        self.assertNotIn("_50KB", res.output_path.name)  # type: ignore[union-attr]
+        self.assertIn("_144KB", res.output_path.name)  # type: ignore[union-attr]
+        self.assertFalse((self.root / "heavy_scan_50KB.jpg").exists())
+        self.assertEqual(res.compressed_size, 143_202)
+        self.assertIn("was not reached", res.summary_message.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

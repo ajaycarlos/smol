@@ -270,6 +270,15 @@ def sanitize_config(data: Dict[str, Any]) -> Dict[str, Any]:
     else:
         merged["donut_position"] = None
 
+    raw_offset = merged.get("donut_core_offset")
+    if isinstance(raw_offset, (list, tuple)) and len(raw_offset) == 2:
+        try:
+            merged["donut_core_offset"] = [int(raw_offset[0]), int(raw_offset[1])]
+        except (TypeError, ValueError):
+            merged["donut_core_offset"] = None
+    else:
+        merged["donut_core_offset"] = None
+
     merged["image"] = _sanitize_media_section(
         merged.get("image", {}) if isinstance(merged.get("image"), dict) else {},
         DEFAULT_CONFIG["image"],

@@ -6,6 +6,7 @@ tracks timing and progress, and isolates per-file errors.
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+import os
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Set
@@ -24,6 +25,7 @@ from smol.core.validators import validate_input_file
 from smol.utils.file_ops import (
     GLOBAL_TEMP_MANAGER,
     TempFileManager,
+    format_actual_size_suffix,
     format_size_suffix,
     generate_output_path,
 )
@@ -125,6 +127,9 @@ class CompressionPipeline:
                     self._reserved_output_paths.add(cand_key)
                     reserved_key = cand_key
                     job.output_path = candidate
+                    job.metadata["auto_output_path"] = True
+                    job.metadata["requested_size_suffix"] = size_suffix
+                    job.metadata["output_suffix_prefix"] = settings.output_suffix
             elif job.output_path.resolve() == job.source_path.resolve():
                 job.output_path = None
                 job.status = JobStatus.ERROR
@@ -167,8 +172,57 @@ class CompressionPipeline:
                     self._reserved_output_paths.discard(reserved_key)
             job.elapsed_ms = int((time.monotonic() - started) * 1000)
 
-    @staticmethod
+    def _retarget_oversized_output_path(
+        self,
+        job: CompressionJob,
+        actual_size: int,
+    ) -> Optional[Path]:
+        """Rename an auto-named output so it never keeps a misleading target suffix (e.g. _50KB)."""
+        if job.output_path is None or not job.output_path.exists():
+            return job.output_path
+        if not job.metadata.get("auto_output_path"):
+            return job.output_path
+
+        requested_suffix = str(job.metadata.get("requested_size_suffix") or "")
+        actual_suffix = format_actual_size_suffix(actual_size)
+        prefix = str(job.metadata.get("output_suffix_prefix") or "_smol")
+        if prefix and prefix != "_smol":
+            actual_suffix = f"{prefix}{actual_suffix}"
+        if actual_suffix == requested_suffix:
+            actual_suffix = f"{actual_suffix}_min"
+
+        old_path = job.output_path
+        source_resolved = job.source_path.resolve()
+        with self._path_lock:
+            candidate = generate_output_path(
+                job.source_path,
+                suffix=prefix,
+                target_dir=old_path.parent,
+                extension=old_path.suffix,
+                size_suffix=actual_suffix,
+            )
+            cand_key = str(candidate.resolve())
+            counter = 1
+            while (
+                cand_key in self._reserved_output_paths
+                or candidate.exists()
+                or candidate.resolve() == source_resolved
+            ):
+                candidate = old_path.parent / f"{job.source_path.stem}{actual_suffix}_{counter}{old_path.suffix}"
+                cand_key = str(candidate.resolve())
+                counter += 1
+            self._reserved_output_paths.add(cand_key)
+            try:
+                os.replace(str(old_path), str(candidate))
+                self._reserved_output_paths.discard(str(old_path.resolve()))
+                return candidate
+            except OSError:
+                return old_path
+            finally:
+                self._reserved_output_paths.discard(cand_key)
+
     def _enforce_post_conditions(
+        self,
         job: CompressionJob,
         settings: CompressionSettings,
     ) -> CompressionJob:
@@ -219,7 +273,15 @@ class CompressionPipeline:
                         job.status = JobStatus.SUCCESS
                 else:
                     job.status = JobStatus.WARNING
-                    if "was not reached" not in (job.summary_message or "").lower():
+                    renamed = self._retarget_oversized_output_path(job, disk_size)
+                    if renamed is not None and renamed != job.output_path:
+                        job.output_path = renamed
+                        job.summary_message = (
+                            f"Strict target of {format_bytes(target_bytes)} was not reached: "
+                            f"reduced {format_bytes(job.original_size)} → {format_bytes(disk_size)} "
+                            f"(saved as '{renamed.name}' instead of misleading target suffix)."
+                        )
+                    elif "was not reached" not in (job.summary_message or "").lower():
                         job.summary_message = (
                             f"Strict target of {format_bytes(target_bytes)} was not reached: "
                             f"reduced {format_bytes(job.original_size)} → {format_bytes(disk_size)}, "

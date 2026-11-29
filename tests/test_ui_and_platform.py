@@ -1283,6 +1283,225 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(controller.config.get("donut_position"), [int(placed[0]), int(placed[1])])
         controller.stop()
 
+    def test_natural_two_click_drag_and_transparent_mask_passthrough(self) -> None:
+        store = ConfigStore(self.root / "mask_and_2click_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+
+        controller.main_window.home_summon_btn.click()
+        donut = controller.donut
+        self.assertTrue(donut.isVisible())
+
+        cx, cy = donut._core_center()
+        core_pt = QPoint(int(round(cx)), int(round(cy)))
+        outside_pt = QPoint(int(round(cx + 120.0)), int(round(cy + 10.0)))
+
+        # Transparent area outside visible donut must NOT be in the hit mask or accept clicks
+        self.assertTrue(donut.mask().contains(core_pt))
+        self.assertFalse(donut.mask().contains(outside_pt))
+
+        outside_ev = QMouseEvent(
+            QEvent.MouseButtonPress,
+            outside_pt,
+            donut.pos() + outside_pt,
+            Qt.LeftButton,
+            Qt.LeftButton,
+            Qt.NoModifier,
+        )
+        donut.mousePressEvent(outside_ev)
+        self.assertFalse(outside_ev.isAccepted())
+        self.assertFalse(donut.is_repositioning)
+        self.assertIsNone(donut._last_left_press_time)
+
+        # First click inside visible core + natural 600ms pause + slight 32px drift -> 2nd click drags
+        global_c1 = donut.pos() + core_pt
+        donut.mousePressEvent(
+            QMouseEvent(QEvent.MouseButtonPress, core_pt, global_c1, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        donut.mouseReleaseEvent(
+            QMouseEvent(QEvent.MouseButtonRelease, core_pt, global_c1, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        )
+        self.assertFalse(donut.is_repositioning)
+
+        now = time.monotonic()
+        donut._last_left_press_time = now - 0.72
+        donut._last_left_release_time = now - 0.60
+
+        second_local = core_pt + QPoint(28, -14)
+        global_c2 = donut.pos() + second_local
+        donut.mousePressEvent(
+            QMouseEvent(QEvent.MouseButtonPress, second_local, global_c2, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertTrue(donut.is_repositioning)
+        donut.mouseReleaseEvent(
+            QMouseEvent(QEvent.MouseButtonRelease, second_local, global_c2, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        )
+        self.assertFalse(donut.is_repositioning)
+        controller.stop()
+
+    def test_near_edge_and_corner_sponge_wing_layout(self) -> None:
+        store = ConfigStore(self.root / "edge_sponge_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+        donut = controller.donut
+        donut.summon(manual_pinned=True)
+
+        # Place donut core right against left wall (screen x=62, y=300)
+        half = donut._CANVAS_SIZE / 2.0
+        wx, wy, ox, oy = donut._layout_for_screen_center(62.0, 300.0)
+        donut.set_placed_position(int(round(wx)), int(round(wy)), core_offset=(int(round(ox)), int(round(oy))))
+        core_gx = donut.x() + half + donut._core_offset_x
+        self.assertLess(core_gx, 80.0)
+
+        donut.set_drag_active(True)
+        donut._radial_progress = 1.0
+        donut._branch_open = True
+        donut._branch_progress = 1.0
+        primaries, branches, is_free = donut._compute_petal_geometries()
+        self.assertFalse(is_free)
+        self.assertEqual(len(primaries), len(donut.segments))
+        self.assertGreaterEqual(len(branches), 2)
+
+        cx, cy = donut._core_center()
+        for g in primaries + branches:
+            mid_rad = math.radians(g.mid_cw_deg - 90.0)
+            r_mid = (g.r_in + g.r_out) / 2.0
+            px = cx + r_mid * math.cos(mid_rad)
+            py = cy + r_mid * math.sin(mid_rad)
+            self.assertGreaterEqual(px, 0.0)
+            self.assertLessEqual(px, float(donut.width()))
+            self.assertGreaterEqual(py, 0.0)
+            self.assertLessEqual(py, float(donut.height()))
+            picked = donut.select_segment_at(px, py)
+            self.assertIsNotNone(picked)
+            self.assertEqual(picked.key, g.segment.key)  # type: ignore[union-attr]
+
+        # Corner placement (62, 62): two-tier sponge arrangement keeps all options inside canvas
+        c_wx, c_wy, c_ox, c_oy = donut._layout_for_screen_center(62.0, 62.0)
+        donut.set_placed_position(int(round(c_wx)), int(round(c_wy)), core_offset=(int(round(c_ox)), int(round(c_oy))))
+        c_primaries, c_branches, c_free = donut._compute_petal_geometries()
+        self.assertFalse(c_free)
+        self.assertEqual(len(c_primaries), len(donut.segments))
+        cx2, cy2 = donut._core_center()
+        for g in c_primaries + c_branches:
+            mid_rad = math.radians(g.mid_cw_deg - 90.0)
+            r_mid = (g.r_in + g.r_out) / 2.0
+            px = cx2 + r_mid * math.cos(mid_rad)
+            py = cy2 + r_mid * math.sin(mid_rad)
+            self.assertGreaterEqual(px, 0.0)
+            self.assertLessEqual(px, float(donut.width()))
+            self.assertGreaterEqual(py, 0.0)
+            self.assertLessEqual(py, float(donut.height()))
+        donut.repaint()
+        controller.stop()
+
+    def test_trigger_key_release_after_drop_before_drop_and_custom_prompt_flow(self) -> None:
+        sample = self.root / "release_flow.jpg"
+        rng = random.Random(33)
+        im = Image.new("RGB", (1400, 1000))
+        draw = ImageDraw.Draw(im)
+        for _ in range(450):
+            x0, y0 = rng.randint(0, 1300), rng.randint(0, 900)
+            draw.rectangle((x0, y0, x0 + 80, y0 + 80), fill=(rng.randint(0, 255), rng.randint(0, 255), 110))
+        im.save(str(sample), "JPEG", quality=98)
+        self.assertGreater(sample.stat().st_size, 100 * 1000)
+
+        store = ConfigStore(self.root / "release_flow_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=False)
+        controller.key_listener.set_dwell_ms(20)
+
+        # 1) Release trigger key BEFORE dropping -> donut hides cleanly
+        controller.key_listener.set_mouse_pressed(True)
+        controller.key_listener._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.06)
+        self.app.processEvents()
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        self.assertTrue(controller.donut.isVisible())
+
+        controller.key_listener._handle_release(_FakeKey("ctrl_l"))
+        self.app.processEvents()
+        QTimer.singleShot(260, lambda: None)
+        loop_hide = QEventLoop()
+        QTimer.singleShot(260, loop_hide.quit)
+        loop_hide.exec_()
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+        self.assertFalse(controller.donut.isVisible())
+        controller.key_listener.set_mouse_pressed(False)
+
+        # 2) Drop onto 50KB and IMMEDIATELY release trigger key -> compression completes cleanly
+        controller.key_listener.set_mouse_pressed(True)
+        controller.key_listener._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.06)
+        self.app.processEvents()
+        self.assertTrue(controller.donut.isVisible())
+
+        cx, cy = controller.donut._core_center()
+        step = 360.0 / float(len(controller.donut.segments))
+        rad = math.radians((step / 2.0) - 90.0)
+        petal_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+
+        controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        loop_drop = QEventLoop()
+        done_jobs = []
+        controller.batch_completed.connect(lambda j: (done_jobs.extend(j), loop_drop.quit()))
+        controller.donut.dropEvent(QDropEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        # Release Ctrl + mouse immediately after dropping
+        controller.key_listener.set_mouse_pressed(False)
+        controller.key_listener._handle_release(_FakeKey("ctrl_l"))
+        self.assertEqual(controller.donut.state, DonutState.COMPRESSING)
+
+        QTimer.singleShot(5000, loop_drop.quit)
+        loop_drop.exec_()
+        self.assertEqual(len(done_jobs), 1)
+        self.assertLessEqual(done_jobs[0].compressed_size, 50 * 1000)
+
+        # 3) Drop onto unconfigured Custom, immediately release trigger key -> dialog stays open & compresses
+        controller.donut.summon(manual_pinned=False)
+        n = len(controller.donut.segments)
+        parent_mid = (n - 1) * step + step / 2.0
+        parent_pt = QPoint(
+            int(round(cx + 95.0 * math.cos(math.radians(parent_mid - 90.0)))),
+            int(round(cy + 95.0 * math.sin(math.radians(parent_mid - 90.0)))),
+        )
+        custom_pt = QPoint(
+            int(round(cx + 155.0 * math.cos(math.radians((parent_mid + 22.0) - 90.0)))),
+            int(round(cy + 155.0 * math.sin(math.radians((parent_mid + 22.0) - 90.0)))),
+        )
+        controller.donut.dragEnterEvent(QDragEnterEvent(parent_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        controller.donut.dragMoveEvent(QDragMoveEvent(custom_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+
+        custom_jobs = []
+        loop_custom = QEventLoop()
+        controller.batch_completed.connect(lambda j: (custom_jobs.extend(j), loop_custom.quit()))
+
+        def _fill_and_accept_custom():
+            dlg = controller.donut._custom_dialog
+            if dlg is not None:
+                dlg.value_spin.setValue(85.0)
+                idx = dlg.unit_combo.findText("KB")
+                if idx >= 0:
+                    dlg.unit_combo.setCurrentIndex(idx)
+                dlg.accept()
+            else:
+                QTimer.singleShot(25, _fill_and_accept_custom)
+
+        controller.donut.dropEvent(QDropEvent(custom_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.assertTrue(controller.donut.is_awaiting_custom_input)
+        # Releasing trigger key & hover grace MUST NOT cancel Custom input
+        controller._on_hold_ended()
+        self.assertTrue(controller.donut.is_awaiting_custom_input)
+        QTimer.singleShot(25, _fill_and_accept_custom)
+        QTimer.singleShot(5000, loop_custom.quit)
+        loop_custom.exec_()
+
+        self.assertEqual(len(custom_jobs), 1)
+        self.assertEqual(custom_jobs[0].output_path.name, "release_flow_85KB.jpg")
+        self.assertLessEqual(custom_jobs[0].compressed_size, 85 * 1000)
+        controller.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

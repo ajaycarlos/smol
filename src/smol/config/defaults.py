@@ -66,6 +66,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "first_run_completed": False,
     "batch_concurrency": 2,
     "donut_position": None,  # Optional [x, y] screen coordinates when user-placed
+    "donut_core_offset": None,  # Optional [dx, dy] core offset inside canvas near screen edges
     "custom_target": deepcopy(DEFAULT_CUSTOM_TARGET),
     "image": deepcopy(DEFAULT_IMAGE_SETTINGS),
     "pdf": deepcopy(DEFAULT_PDF_SETTINGS),

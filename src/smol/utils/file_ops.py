@@ -5,6 +5,7 @@ cleanup on cancel/error/exit, and ensures originals are never overwritten automa
 """
 
 import atexit
+import math
 import os
 from pathlib import Path
 import shutil
@@ -93,6 +94,21 @@ def format_size_suffix(mode: str = "target_size", target_bytes: Optional[int] = 
         return f"_{text}MB"
 
     kb = max(1, int(round(target_bytes / 1000.0)))
+    return f"_{kb}KB"
+
+
+def format_actual_size_suffix(byte_count: int) -> str:
+    """Build an honest ceiling-rounded size suffix for an actual output byte count."""
+    size = max(1, int(byte_count))
+    mb = 1000 * 1000
+    if size >= mb:
+        if size % mb == 0:
+            return f"_{size // mb}MB"
+        tenths = math.ceil(size / (mb / 10.0)) / 10.0
+        text = f"{tenths:.1f}".rstrip("0").rstrip(".")
+        return f"_{text}MB"
+
+    kb = max(1, int(math.ceil(size / 1000.0)))
     return f"_{kb}KB"
 
 
