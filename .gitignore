@@ -13,10 +13,13 @@ __pycache__/
 *.egg
 pip-wheel-metadata/
 
-# Packaging & build outputs (keep build scripts and .spec files tracked)
+# Packaging & build outputs (keep build scripts, installer configs, and .spec files tracked)
 dist/
 build/*
 !build/scripts/
+!build/linux/
+!build/windows/
+!build/requirements-win7.txt
 !build/*.spec
 
 # Testing & coverage

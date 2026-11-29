@@ -1,0 +1,14 @@
+# Windows 7 SP1 + Windows 10 / 11 Compatible Build Dependencies
+#
+# IMPORTANT FOR WINDOWS 7 SUPPORT:
+#   - Build with Python 3.8.10 (64-bit or 32-bit). Python 3.9+ dropped Windows 7.
+#   - Qt 5.15.2 (PyQt5 5.15.x) is the last Qt series supporting Windows 7 SP1.
+#   - Pillow 10.4.0 is the last Pillow release supporting Python 3.8.
+#   - PyInstaller 5.13.2 avoids Python 3.9+ runtime hooks and builds cleanly on Win7.
+#   - Target Windows 7 machines should have SP1 + KB2533623 / Universal CRT (KB2999226)
+#     and Microsoft Visual C++ 2015-2022 Redistributable installed.
+
+PyQt5==5.15.9
+Pillow==10.4.0
+pynput==1.7.6
+pyinstaller==5.13.2

@@ -143,14 +143,16 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=src ./venv/bin/python -m unittest discover 
 
 ---
 
-## Packaging Standalone Executables
+## Packaging, Installers & Uninstallation
 
-- **Linux**:
+See [docs/PACKAGING_AND_UNINSTALL.md](docs/PACKAGING_AND_UNINSTALL.md) for full end-user installer routes, **Windows 7 SP1** compatibility prerequisites (Python 3.8.10, `build/requirements-win7.txt`, Inno Setup 6.2.2), and complete uninstallation instructions.
+
+- **Linux (`.deb` + portable `.tar.gz` installer)**:
   ```bash
   ./build/scripts/build_linux.sh
   ```
-- **Windows (PowerShell)**:
+- **Windows 7 / 10 / 11 (`.exe` Inno Setup installer + portable `.zip`)**:
   ```powershell
-  .\build\scripts\build_windows.ps1
+  .\build\scripts\build_windows.ps1 -Win7Compatible
   ```
-Both scripts bundle `assets/` and `binaries/` into `dist/smol/`.
+- **Uninstall**: Use **Engines & About → Advanced & Maintenance ▸ → Uninstall SMOL…** inside the app, Windows **Programs and Features / Installed apps**, `sudo apt purge smol`, or `smol --uninstall`.

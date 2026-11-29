@@ -18,7 +18,12 @@
 | **Crisp White** | `#F8FAFC` | Primary dark-mode typography |
 | **Muted Slate** | `#94A3B8` | Secondary captions & labels |
 
-## 3. Typography
+## 3. Canonical Donut Geometry (`DonutOverlay` Parity)
+- **Ring Thickness-to-Radius Ratio**: `13 : 42` (`≈ 0.3095`) matching `DonutOverlay._CORE_THICKNESS / DonutOverlay._CORE_RADIUS`
+- **Inner Core Backdrop**: `radius - thickness * 0.45` (`#14182A`)
+- **Conical Ring Gradient**: `#6366F1` (SMOL Indigo) ↔ `#38BDF8` (Sky Cyan) over a `rgba(255, 255, 255, 32)` track
+
+## 4. Typography
 - **Brand Font**: **Cantarell** (SIL Open Font License 1.1, bundled in `assets/fonts/`)
   - **Wordmark (`SMOL`)**: `Cantarell ExtraBold`, uppercase, +4% tracking
   - **Headings / Badges**: `Cantarell Bold`

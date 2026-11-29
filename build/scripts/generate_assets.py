@@ -56,7 +56,21 @@ COLOR_TEXT_DARK = "#0F172A"
 COLOR_TEXT_DARK_MUTED = "#475569"
 COLOR_BORDER = "#2B2E3B"
 
+# Canonical DonutOverlay geometry ratios (_CORE_RADIUS = 42.0, _CORE_THICKNESS = 13.0)
+CANONICAL_CORE_RADIUS = 42.0
+CANONICAL_CORE_THICKNESS = 13.0
+CANONICAL_THICKNESS_RATIO = CANONICAL_CORE_THICKNESS / CANONICAL_CORE_RADIUS
+CANONICAL_INNER_FILL_FACTOR = 0.45
+CANONICAL_HALO_FACTOR = 0.65
+CANONICAL_PETAL_INNER_RATIO = 54.0 / CANONICAL_CORE_RADIUS
+CANONICAL_PETAL_OUTER_RATIO = 148.0 / CANONICAL_CORE_RADIUS
+
 BRAND_FONT_FAMILY = "Cantarell"
+
+
+def canonical_thickness(radius: float) -> float:
+    """Return the exact DonutOverlay ring stroke thickness for a given radius."""
+    return float(radius) * CANONICAL_THICKNESS_RATIO
 
 
 def _load_fonts() -> str:
@@ -126,7 +140,7 @@ def _draw_donut_emblem(
     cx: float,
     cy: float,
     radius: float,
-    thickness: float,
+    thickness: Optional[float] = None,
     *,
     with_glow: bool = True,
     with_center_fill: bool = True,
@@ -135,52 +149,48 @@ def _draw_donut_emblem(
     font_family: str = BRAND_FONT_FAMILY,
     outer_rim: bool = False,
 ) -> None:
-    """Render the signature SMOL indigo-cyan gradient donut emblem."""
+    """Render the signature SMOL donut emblem matching DonutOverlay geometry & palette."""
     painter.save()
+    stroke_w = canonical_thickness(radius) if thickness is None else float(thickness)
 
     if with_glow:
-        halo_r = radius + thickness * 1.15
+        halo_r = radius + stroke_w * 0.95
         halo = QRadialGradient(QPointF(cx, cy), halo_r)
-        halo.setColorAt(0.0, QColor(99, 102, 241, 100))
-        halo.setColorAt(0.62, QColor(56, 189, 248, 52))
+        halo.setColorAt(0.0, QColor(99, 102, 241, 96))
+        halo.setColorAt(0.65, QColor(56, 189, 248, 38))
         halo.setColorAt(1.0, QColor(56, 189, 248, 0))
         painter.setPen(Qt.NoPen)
         painter.setBrush(halo)
         painter.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
 
-    inner_r = max(4.0, radius - thickness * 0.48)
+    inner_r = max(4.0, radius - stroke_w * CANONICAL_INNER_FILL_FACTOR)
     if with_center_fill:
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(COLOR_DONUT_CORE))
         painter.drawEllipse(QPointF(cx, cy), inner_r, inner_r)
 
-        # Subtle inner rim highlight
-        painter.setPen(QPen(QColor(129, 140, 248, 55), max(1.0, radius * 0.025)))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawEllipse(QPointF(cx, cy), inner_r - radius * 0.03, inner_r - radius * 0.03)
-
     if outer_rim:
-        rim_r = radius + thickness * 0.56
-        painter.setPen(QPen(QColor(22, 24, 34, 240), max(2.0, thickness * 0.28)))
+        # Crisp hairline rim outside the ring stroke so light/dark system trays stay legible
+        # without altering the visible ring thickness or hole proportion.
+        rim_r = radius + stroke_w * 0.5 + max(1.5, stroke_w * 0.08)
+        painter.setPen(QPen(QColor(19, 20, 26, 220), max(2.0, stroke_w * 0.12)))
         painter.setBrush(Qt.NoBrush)
         painter.drawEllipse(QPointF(cx, cy), rim_r, rim_r)
 
     ring_rect = QRectF(cx - radius, cy - radius, radius * 2.0, radius * 2.0)
 
-    # Faint track
-    painter.setPen(QPen(QColor(255, 255, 255, 28), thickness, Qt.SolidLine, Qt.RoundCap))
+    # Faint track matching DonutOverlay
+    painter.setPen(QPen(QColor(255, 255, 255, 32), stroke_w, Qt.SolidLine, Qt.RoundCap))
     painter.setBrush(Qt.NoBrush)
     painter.drawEllipse(ring_rect)
 
-    # Signature sweeping indigo -> cyan -> iris gradient
+    # Signature DonutOverlay conical sweep (#6366F1 -> #38BDF8 -> #6366F1)
     grad = QConicalGradient(QPointF(cx, cy), 42.0)
-    grad.setColorAt(0.00, QColor(COLOR_CYAN))
-    grad.setColorAt(0.22, QColor(COLOR_CYAN_BRIGHT))
-    grad.setColorAt(0.48, QColor(COLOR_INDIGO))
-    grad.setColorAt(0.78, QColor(COLOR_IRIS))
-    grad.setColorAt(1.00, QColor(COLOR_CYAN))
+    grad.setColorAt(0.00, QColor(COLOR_INDIGO))
+    grad.setColorAt(0.50, QColor(COLOR_CYAN))
+    grad.setColorAt(1.00, QColor(COLOR_INDIGO))
 
-    ring_pen = QPen(grad, thickness, Qt.SolidLine, Qt.RoundCap)
+    ring_pen = QPen(grad, stroke_w, Qt.SolidLine, Qt.RoundCap)
     painter.setPen(ring_pen)
     painter.drawEllipse(ring_rect)
 
@@ -321,13 +331,11 @@ def _draw_wordmark_lockup(
     subtitle: Optional[str] = None,
 ) -> None:
     """Draw the horizontal SMOL donut mark + wordmark lockup."""
-    thickness = donut_r * 0.34
     _draw_donut_emblem(
         painter,
         x + donut_r,
         cy,
         radius=donut_r,
-        thickness=thickness,
         with_glow=dark_bg,
         with_center_fill=True,
         font_family=font_family,
@@ -371,16 +379,16 @@ def _draw_wordmark_lockup(
 
 
 def generate_icons(font_family: str) -> None:
-    """Generate PNG, ICO, and SVG application and tray icons."""
+    """Generate PNG, ICO, and SVG application and tray icons with canonical 13:42 donut geometry."""
     # 1. Pure donut ring mark (transparent, 512x512)
     ring_img = _new_canvas(512, 512, transparent=True)
     p = QPainter(ring_img)
     p.setRenderHint(QPainter.Antialiasing, True)
-    _draw_donut_emblem(p, 256.0, 256.0, 176.0, 62.0, with_glow=True, with_center_fill=True)
+    _draw_donut_emblem(p, 256.0, 256.0, 176.0, with_glow=True, with_center_fill=True)
     p.end()
     _save_qimage(ring_img, ICONS_DIR / "smol_donut_ring.png")
 
-    # 2. High-contrast tray icon (256x256, crisp dark outer rim for light & dark panels)
+    # 2. High-contrast tray icon (256x256, canonical proportions + crisp outer hairline)
     tray_img = _new_canvas(256, 256, transparent=True)
     p = QPainter(tray_img)
     p.setRenderHint(QPainter.Antialiasing, True)
@@ -389,7 +397,6 @@ def generate_icons(font_family: str) -> None:
         128.0,
         128.0,
         88.0,
-        32.0,
         with_glow=False,
         with_center_fill=True,
         outer_rim=True,
@@ -412,8 +419,7 @@ def generate_icons(font_family: str) -> None:
         p,
         256.0,
         256.0,
-        134.0,
-        46.0,
+        138.0,
         with_glow=True,
         with_center_fill=True,
         font_family=font_family,
@@ -433,13 +439,20 @@ def generate_icons(font_family: str) -> None:
         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
     )
 
-    # 4. Crisp vector SVG mark
-    svg_mark = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+    # 4. Crisp vector SVG mark (canonical r=138, stroke=138*(13/42)=42.71, inner_r=118.78)
+    svg_r = 138.0
+    svg_sw = round(canonical_thickness(svg_r), 2)
+    svg_inner = round(svg_r - svg_sw * CANONICAL_INNER_FILL_FACTOR, 2)
+    svg_mark = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="smolGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="50%" stop-color="#6366F1"/>
-      <stop offset="100%" stop-color="#818CF8"/>
+    <radialGradient id="smolGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.38"/>
+      <stop offset="65%" stop-color="#38BDF8" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="smolGradA" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
     <linearGradient id="cardBg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#1A1C28"/>
@@ -447,9 +460,10 @@ def generate_icons(font_family: str) -> None:
     </linearGradient>
   </defs>
   <rect x="24" y="24" width="464" height="464" rx="110" fill="url(#cardBg)" stroke="#818CF8" stroke-opacity="0.45" stroke-width="4"/>
-  <circle cx="256" cy="256" r="110" fill="#14182A"/>
-  <circle cx="256" cy="256" r="134" fill="none" stroke="url(#smolGrad)" stroke-width="46" stroke-linecap="round"/>
-  <circle cx="256" cy="256" r="134" fill="none" stroke="#22D3EE" stroke-width="46" stroke-dasharray="190 660" stroke-dashoffset="120" stroke-linecap="round" opacity="0.72"/>
+  <circle cx="256" cy="256" r="{round(svg_r + svg_sw * 0.95, 2)}" fill="url(#smolGlow)"/>
+  <circle cx="256" cy="256" r="{svg_inner}" fill="#14182A"/>
+  <circle cx="256" cy="256" r="{svg_r}" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="{svg_sw}"/>
+  <circle cx="256" cy="256" r="{svg_r}" fill="none" stroke="url(#smolGradA)" stroke-width="{svg_sw}"/>
 </svg>
 """
     (ICONS_DIR / "smol_mark.svg").write_text(svg_mark, encoding="utf-8")
@@ -475,20 +489,23 @@ def generate_brand_lockups(font_family: str) -> None:
         p.end()
         _save_qimage(img, BRAND_DIR / fname)
 
-    # Vector wordmark SVGs
+    # Vector wordmark SVGs (canonical 13:42 donut proportions)
+    wm_r = 46.0
+    wm_sw = round(canonical_thickness(wm_r), 2)
+    wm_inner = round(wm_r - wm_sw * CANONICAL_INNER_FILL_FACTOR, 2)
     for dark_bg, fname in ((True, "smol_wordmark_dark.svg"), (False, "smol_wordmark_light.svg")):
         word_fill = "#F8FAFC" if dark_bg else "#0F172A"
         sub_fill = "#94A3B8" if dark_bg else "#475569"
         svg = f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160">
   <defs>
-    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="55%" stop-color="#6366F1"/>
-      <stop offset="100%" stop-color="#818CF8"/>
+    <linearGradient id="ring" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
   </defs>
-  <circle cx="80" cy="80" r="34" fill="#14182A"/>
-  <circle cx="80" cy="80" r="46" fill="none" stroke="url(#ring)" stroke-width="18"/>
+  <circle cx="80" cy="80" r="{wm_inner}" fill="#14182A"/>
+  <circle cx="80" cy="80" r="{wm_r}" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="{wm_sw}"/>
+  <circle cx="80" cy="80" r="{wm_r}" fill="none" stroke="url(#ring)" stroke-width="{wm_sw}"/>
   <text x="156" y="88" font-family="Cantarell, Inter, Segoe UI, sans-serif" font-weight="800" font-size="68" letter-spacing="2" fill="{word_fill}">SMOL</text>
   <text x="158" y="122" font-family="Cantarell, Inter, Segoe UI, sans-serif" font-weight="600" font-size="22" fill="{sub_fill}">Local File Compressor</text>
 </svg>
@@ -507,15 +524,23 @@ def generate_brand_lockups(font_family: str) -> None:
     p.setBrush(Qt.NoBrush)
     p.drawRoundedRect(QRectF(1.0, 1.0, 1278.0, 418.0), 20.0, 20.0)
 
-    # Left: Radial Donut Illustration
+    # Left: Radial Donut Illustration (canonical DonutOverlay proportions)
     donut_cx, donut_cy = 270.0, 210.0
-    _draw_radial_petals_demo(p, donut_cx, donut_cy, 74.0, 148.0, font_family=font_family, highlight_idx=1)
+    banner_r = 50.0
+    _draw_radial_petals_demo(
+        p,
+        donut_cx,
+        donut_cy,
+        banner_r * CANONICAL_PETAL_INNER_RATIO,
+        banner_r * 3.04,
+        font_family=font_family,
+        highlight_idx=1,
+    )
     _draw_donut_emblem(
         p,
         donut_cx,
         donut_cy,
-        radius=50.0,
-        thickness=16.0,
+        radius=banner_r,
         with_glow=True,
         with_center_fill=True,
         with_center_text="100 KB",
@@ -580,13 +605,12 @@ def generate_social_assets(font_family: str) -> None:
     p.setRenderHint(QPainter.TextAntialiasing, True)
     _draw_ambient_backdrop(p, 1280.0, 640.0, 340.0, 320.0)
 
-    _draw_radial_petals_demo(p, 340.0, 320.0, 96.0, 194.0, font_family=font_family, highlight_idx=2)
+    _draw_radial_petals_demo(p, 340.0, 320.0, 66.0 * CANONICAL_PETAL_INNER_RATIO, 198.0, font_family=font_family, highlight_idx=2)
     _draw_donut_emblem(
         p,
         340.0,
         320.0,
         radius=66.0,
-        thickness=21.0,
         with_glow=True,
         with_center_fill=True,
         with_center_text="200 KB",
@@ -634,7 +658,6 @@ def generate_social_assets(font_family: str) -> None:
             size * 0.5,
             size * 0.5,
             radius=size * 0.28,
-            thickness=size * 0.095,
             with_glow=True,
             with_center_fill=True,
             with_center_text="SMOL",
@@ -659,13 +682,12 @@ def generate_social_assets(font_family: str) -> None:
         font_family=font_family,
         subtitle="Hold. Drag. Drop. SMOL.",
     )
-    _draw_radial_petals_demo(p, 1210.0, 250.0, 82.0, 162.0, font_family=font_family, highlight_idx=0)
+    _draw_radial_petals_demo(p, 1210.0, 250.0, 54.0 * CANONICAL_PETAL_INNER_RATIO, 162.0, font_family=font_family, highlight_idx=0)
     _draw_donut_emblem(
         p,
         1210.0,
         250.0,
         radius=54.0,
-        thickness=17.0,
         with_glow=True,
         with_center_fill=True,
         with_center_text="50 KB",
@@ -682,13 +704,12 @@ def generate_social_assets(font_family: str) -> None:
     p.setRenderHint(QPainter.TextAntialiasing, True)
     _draw_ambient_backdrop(p, 1080.0, 1080.0, 540.0, 440.0)
 
-    _draw_radial_petals_demo(p, 540.0, 430.0, 118.0, 240.0, font_family=font_family, highlight_idx=1)
+    _draw_radial_petals_demo(p, 540.0, 430.0, 82.0 * CANONICAL_PETAL_INNER_RATIO, 246.0, font_family=font_family, highlight_idx=1)
     _draw_donut_emblem(
         p,
         540.0,
         430.0,
         radius=82.0,
-        thickness=26.0,
         with_glow=True,
         with_center_fill=True,
         with_center_text="100 KB",
@@ -729,13 +750,12 @@ def generate_social_assets(font_family: str) -> None:
     p.setPen(QColor(COLOR_IRIS))
     p.drawText(QRectF(80.0, 385.0, 920.0, 54.0), Qt.AlignCenter, "Hold. Drag. Drop. SMOL.")
 
-    _draw_radial_petals_demo(p, 540.0, 840.0, 134.0, 272.0, font_family=font_family, highlight_idx=2)
+    _draw_radial_petals_demo(p, 540.0, 840.0, 94.0 * CANONICAL_PETAL_INNER_RATIO, 282.0, font_family=font_family, highlight_idx=2)
     _draw_donut_emblem(
         p,
         540.0,
         840.0,
         radius=94.0,
-        thickness=30.0,
         with_glow=True,
         with_center_fill=True,
         with_center_text="200 KB",
@@ -788,7 +808,12 @@ def generate_brand_guidelines() -> None:
 | **Crisp White** | `#F8FAFC` | Primary dark-mode typography |
 | **Muted Slate** | `#94A3B8` | Secondary captions & labels |
 
-## 3. Typography
+## 3. Canonical Donut Geometry (`DonutOverlay` Parity)
+- **Ring Thickness-to-Radius Ratio**: `13 : 42` (`≈ 0.3095`) matching `DonutOverlay._CORE_THICKNESS / DonutOverlay._CORE_RADIUS`
+- **Inner Core Backdrop**: `radius - thickness * 0.45` (`#14182A`)
+- **Conical Ring Gradient**: `#6366F1` (SMOL Indigo) ↔ `#38BDF8` (Sky Cyan) over a `rgba(255, 255, 255, 32)` track
+
+## 4. Typography
 - **Brand Font**: **Cantarell** (SIL Open Font License 1.1, bundled in `assets/fonts/`)
   - **Wordmark (`SMOL`)**: `Cantarell ExtraBold`, uppercase, +4% tracking
   - **Headings / Badges**: `Cantarell Bold`

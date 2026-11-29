@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=SMOL
+GenericName=Local File Compressor
+Comment=Hold. Drag. Drop. SMOL. — Offline file compressor for images, PDFs, Office docs, media, and archives
+Exec=smol
+Icon=smol
+Terminal=false
+Categories=Utility;Archiving;Compression;
+Keywords=compress;shrink;pdf;image;video;zip;donut;
+StartupNotify=true
+StartupWMClass=SMOL

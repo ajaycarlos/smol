@@ -100,6 +100,27 @@ def main(lock_path: Optional[str] = None) -> int:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
 
+    if "--uninstall" in sys.argv[1:]:
+        from smol.utils.uninstaller import collect_uninstall_targets, perform_uninstall
+
+        keep_config = "--keep-config" in sys.argv[1:]
+        plan = collect_uninstall_targets()
+        result = perform_uninstall(
+            plan,
+            remove_config=not keep_config,
+            remove_registry=True,
+            launch_deferred_cleanup=True,
+        )
+        for p in result.removed_paths:
+            logger.info("Removed: %s", p)
+        for reg in result.removed_registry_entries:
+            logger.info("Removed registry entry: %s", reg)
+        for note in result.manual_notes:
+            logger.info("Note: %s", note)
+        for err in result.errors:
+            logger.error("Uninstall error: %s", err)
+        return 1 if result.errors else 0
+
     if not _preflight_environment():
         return 1
 

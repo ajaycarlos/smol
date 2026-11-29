@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160">
   <defs>
-    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="55%" stop-color="#6366F1"/>
-      <stop offset="100%" stop-color="#818CF8"/>
+    <linearGradient id="ring" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
   </defs>
-  <circle cx="80" cy="80" r="34" fill="#14182A"/>
-  <circle cx="80" cy="80" r="46" fill="none" stroke="url(#ring)" stroke-width="18"/>
+  <circle cx="80" cy="80" r="39.59" fill="#14182A"/>
+  <circle cx="80" cy="80" r="46.0" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="14.24"/>
+  <circle cx="80" cy="80" r="46.0" fill="none" stroke="url(#ring)" stroke-width="14.24"/>
   <text x="156" y="88" font-family="Cantarell, Inter, Segoe UI, sans-serif" font-weight="800" font-size="68" letter-spacing="2" fill="#0F172A">SMOL</text>
   <text x="158" y="122" font-family="Cantarell, Inter, Segoe UI, sans-serif" font-weight="600" font-size="22" fill="#475569">Local File Compressor</text>
 </svg>

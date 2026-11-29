@@ -1,9 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="smolGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="50%" stop-color="#6366F1"/>
-      <stop offset="100%" stop-color="#818CF8"/>
+    <radialGradient id="smolGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.38"/>
+      <stop offset="65%" stop-color="#38BDF8" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="smolGradA" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
     </linearGradient>
     <linearGradient id="cardBg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#1A1C28"/>
@@ -11,7 +15,8 @@
     </linearGradient>
   </defs>
   <rect x="24" y="24" width="464" height="464" rx="110" fill="url(#cardBg)" stroke="#818CF8" stroke-opacity="0.45" stroke-width="4"/>
-  <circle cx="256" cy="256" r="110" fill="#14182A"/>
-  <circle cx="256" cy="256" r="134" fill="none" stroke="url(#smolGrad)" stroke-width="46" stroke-linecap="round"/>
-  <circle cx="256" cy="256" r="134" fill="none" stroke="#22D3EE" stroke-width="46" stroke-dasharray="190 660" stroke-dashoffset="120" stroke-linecap="round" opacity="0.72"/>
+  <circle cx="256" cy="256" r="178.57" fill="url(#smolGlow)"/>
+  <circle cx="256" cy="256" r="118.78" fill="#14182A"/>
+  <circle cx="256" cy="256" r="138.0" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="42.71"/>
+  <circle cx="256" cy="256" r="138.0" fill="none" stroke="url(#smolGradA)" stroke-width="42.71"/>
 </svg>

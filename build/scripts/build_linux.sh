@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Build script for packaging SMOL on Linux (x86_64)
+# Build script for packaging SMOL on Linux (x86_64):
+#   1. PyInstaller standalone bundle (dist/smol/)
+#   2. User-local installer tarball (dist/smol-0.1.0-linux-x86_64.tar.gz)
+#   3. Debian/Ubuntu/Linux Mint .deb package (dist/smol_0.1.0_amd64.deb) if dpkg-deb is available
 
 set -euo pipefail
 
+APP_VERSION="0.1.0"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
@@ -25,4 +29,89 @@ if missing:
 '
 
 "$PYTHON_BIN" -m PyInstaller "$REPO_ROOT/build/pyinstaller_linux.spec" --noconfirm --clean
-echo "Build completed successfully. Artifacts available in dist/smol."
+
+# 1. Build portable user-local tarball (zero-sudo install.sh + uninstall.sh)
+STAGE_TAR="$REPO_ROOT/build/.stage_tar/smol-${APP_VERSION}-linux-x86_64"
+rm -rf "$REPO_ROOT/build/.stage_tar"
+mkdir -p "$STAGE_TAR/app"
+cp -a "$REPO_ROOT/dist/smol/." "$STAGE_TAR/app/"
+cp "$REPO_ROOT/build/linux/smol.desktop" "$STAGE_TAR/smol.desktop"
+cp "$REPO_ROOT/build/linux/install_user.sh" "$STAGE_TAR/install.sh"
+cp "$REPO_ROOT/build/linux/uninstall_user.sh" "$STAGE_TAR/uninstall.sh"
+chmod +x "$STAGE_TAR/install.sh" "$STAGE_TAR/uninstall.sh"
+
+TAR_OUT="$REPO_ROOT/dist/smol-${APP_VERSION}-linux-x86_64.tar.gz"
+tar -C "$REPO_ROOT/build/.stage_tar" -czf "$TAR_OUT" "smol-${APP_VERSION}-linux-x86_64"
+rm -rf "$REPO_ROOT/build/.stage_tar"
+echo "Created Linux tarball installer: $TAR_OUT"
+
+# 2. Build double-clickable .deb package for Linux Mint / Ubuntu / Debian
+if command -v dpkg-deb >/dev/null 2>&1; then
+    DEB_STAGE="$REPO_ROOT/build/.stage_deb"
+    rm -rf "$DEB_STAGE"
+    mkdir -p "$DEB_STAGE/DEBIAN"
+    mkdir -p "$DEB_STAGE/opt/smol"
+    mkdir -p "$DEB_STAGE/usr/local/bin"
+    mkdir -p "$DEB_STAGE/usr/share/applications"
+    mkdir -p "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps"
+
+    cp -a "$REPO_ROOT/dist/smol/." "$DEB_STAGE/opt/smol/"
+    ln -sf "/opt/smol/smol" "$DEB_STAGE/usr/local/bin/smol"
+    sed 's|^Exec=.*|Exec=/opt/smol/smol|' "$REPO_ROOT/build/linux/smol.desktop" > "$DEB_STAGE/usr/share/applications/smol.desktop"
+    chmod 644 "$DEB_STAGE/usr/share/applications/smol.desktop"
+
+    for sz in 32 64 128 256; do
+        mkdir -p "$DEB_STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps"
+        cp "$REPO_ROOT/assets/icons/smol_app_icon_${sz}.png" "$DEB_STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/smol.png"
+    done
+    mkdir -p "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps"
+    cp "$REPO_ROOT/assets/icons/smol_app_icon.png" "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps/smol.png"
+    cp "$REPO_ROOT/assets/icons/smol_mark.svg" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/smol.svg"
+
+    cat > "$DEB_STAGE/DEBIAN/control" <<EOF
+Package: smol
+Version: ${APP_VERSION}
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: SMOL Contributors <noreply@example.com>
+Depends: libc6, libgl1, libxkbcommon-x11-0, libxcb-xinerama0
+Recommends: ghostscript, ffmpeg
+Description: Hold. Drag. Drop. SMOL. — Local-first desktop file compressor
+ A lightweight, 100% offline desktop file-compression utility built around
+ a floating radial donut target for images, PDFs, Office docs, media, and ZIPs.
+EOF
+
+    cat > "$DEB_STAGE/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+EOF
+    chmod 755 "$DEB_STAGE/DEBIAN/postinst"
+
+    cat > "$DEB_STAGE/DEBIAN/postrm" <<'EOF'
+#!/bin/sh
+set -e
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+EOF
+    chmod 755 "$DEB_STAGE/DEBIAN/postrm"
+
+    DEB_OUT="$REPO_ROOT/dist/smol_${APP_VERSION}_amd64.deb"
+    dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DEB_OUT"
+    rm -rf "$DEB_STAGE"
+    echo "Created Debian/Ubuntu/Mint package: $DEB_OUT"
+else
+    echo "dpkg-deb not found; skipping .deb creation."
+fi
+
+echo "Build completed successfully. Artifacts available in dist/."

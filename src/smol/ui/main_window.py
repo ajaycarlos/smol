@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -76,13 +77,13 @@ class BrandDonutMark(QWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         cx = self.width() / 2.0
         cy = self.height() / 2.0
-        radius = self._size * 0.34
-        thickness = max(4.0, self._size * 0.13)
+        radius = self._size * 0.36
+        thickness = max(3.5, radius * (13.0 / 42.0))
 
-        halo_r = radius + thickness * 0.95
+        halo_r = radius + thickness * 0.65
         halo = QRadialGradient(QPointF(cx, cy), halo_r)
-        halo.setColorAt(0.0, QColor(99, 102, 241, 95))
-        halo.setColorAt(0.65, QColor(56, 189, 248, 40))
+        halo.setColorAt(0.0, QColor(99, 102, 241, 90))
+        halo.setColorAt(0.65, QColor(56, 189, 248, 36))
         halo.setColorAt(1.0, QColor(56, 189, 248, 0))
         painter.setPen(Qt.NoPen)
         painter.setBrush(halo)
@@ -93,12 +94,14 @@ class BrandDonutMark(QWidget):
         painter.drawEllipse(QPointF(cx, cy), inner_r, inner_r)
 
         ring_rect = QRectF(cx - radius, cy - radius, radius * 2.0, radius * 2.0)
+        painter.setPen(QPen(QColor(255, 255, 255, 32), thickness, Qt.SolidLine, Qt.RoundCap))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawEllipse(ring_rect)
+
         grad = QConicalGradient(QPointF(cx, cy), 42.0)
-        grad.setColorAt(0.00, QColor("#38bdf8"))
-        grad.setColorAt(0.24, QColor("#22d3ee"))
-        grad.setColorAt(0.52, QColor("#6366f1"))
-        grad.setColorAt(0.80, QColor("#818cf8"))
-        grad.setColorAt(1.00, QColor("#38bdf8"))
+        grad.setColorAt(0.00, QColor("#6366f1"))
+        grad.setColorAt(0.50, QColor("#38bdf8"))
+        grad.setColorAt(1.00, QColor("#6366f1"))
         painter.setPen(QPen(grad, thickness, Qt.SolidLine, Qt.RoundCap))
         painter.setBrush(Qt.NoBrush)
         painter.drawEllipse(ring_rect)
@@ -166,6 +169,7 @@ class MainWindow(QMainWindow):
     config_updated = pyqtSignal(dict)
     minimized_to_tray = pyqtSignal()
     quit_requested = pyqtSignal()
+    uninstall_requested = pyqtSignal(bool)
 
     _NAV_META: List[Tuple[str, str]] = [
         ("Overview", "Hold Ctrl + Drag file → Drop into donut"),
@@ -885,8 +889,111 @@ class MainWindow(QMainWindow):
         plat_body.setWordWrap(True)
         plat_layout.addWidget(plat_body)
         root.addWidget(platform_card)
+
+        # Deeply nested maintenance / uninstall disclosure (collapsed by default)
+        self.advanced_toggle_btn = QPushButton("Advanced & Maintenance ▸")
+        self.advanced_toggle_btn.setObjectName("NavButton")
+        self.advanced_toggle_btn.setCheckable(True)
+        self.advanced_toggle_btn.setChecked(False)
+        root.addWidget(self.advanced_toggle_btn, 0, Qt.AlignLeft)
+
+        self.advanced_maintenance_card = QFrame()
+        self.advanced_maintenance_card.setObjectName("Card")
+        self.advanced_maintenance_card.setVisible(False)
+        adv_layout = QVBoxLayout(self.advanced_maintenance_card)
+        adv_layout.setContentsMargins(16, 14, 16, 14)
+        adv_layout.setSpacing(8)
+
+        adv_hdr = QLabel("APPLICATION MAINTENANCE")
+        adv_hdr.setObjectName("SectionHeading")
+        adv_layout.addWidget(adv_hdr)
+
+        adv_desc = QLabel(
+            "Remove SMOL's local configuration, single-instance lock, autostart entry, "
+            "desktop shortcuts, and packaged application files from this device."
+        )
+        adv_desc.setObjectName("SubtitleLabel")
+        adv_desc.setWordWrap(True)
+        adv_layout.addWidget(adv_desc)
+
+        self.uninstall_btn = QPushButton("Uninstall SMOL…")
+        self.uninstall_btn.setStyleSheet(
+            "QPushButton { color: #fda4af; border: 1px solid #9f1239; "
+            "background-color: rgba(159, 18, 57, 0.16); padding: 6px 14px; border-radius: 6px; }"
+            "QPushButton:hover { background-color: rgba(225, 29, 72, 0.28); border-color: #fb7185; }"
+        )
+        self.uninstall_btn.clicked.connect(self._prompt_uninstall)
+        adv_layout.addWidget(self.uninstall_btn, 0, Qt.AlignLeft)
+
+        self.advanced_toggle_btn.toggled.connect(self._on_advanced_maintenance_toggled)
+        root.addWidget(self.advanced_maintenance_card)
         root.addStretch(1)
         return self._wrap_scroll(container)
+
+    def _on_advanced_maintenance_toggled(self, expanded: bool) -> None:
+        self.advanced_maintenance_card.setVisible(bool(expanded))
+        self.advanced_toggle_btn.setText(
+            "Advanced & Maintenance ▾" if expanded else "Advanced & Maintenance ▸"
+        )
+
+    def _prompt_uninstall(self) -> None:
+        from smol.utils.uninstaller import collect_uninstall_targets
+
+        plan = collect_uninstall_targets()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Uninstall SMOL")
+        dlg.setMinimumWidth(440)
+
+        layout = QVBoxLayout(dlg)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(10)
+
+        title = QLabel("Uninstall SMOL from this computer?")
+        title.setStyleSheet("font-weight: 700; font-size: 14px;")
+        layout.addWidget(title)
+
+        details_lines = [
+            f"• Lock & temp files: {plan.lock_file}",
+            f"• Config folder: {plan.config_dir}",
+        ]
+        if plan.autostart_files or plan.windows_run_key_present:
+            details_lines.append("• Autostart / login startup entries")
+        if plan.shortcut_files:
+            details_lines.append(f"• {len(plan.shortcut_files)} desktop/menu shortcut(s)")
+        if plan.user_bundle_dirs:
+            details_lines.append(
+                f"• Application files: {', '.join(str(p) for p in plan.user_bundle_dirs)}"
+            )
+        for note in plan.manual_notes:
+            details_lines.append(f"• Note: {note}")
+
+        details = QLabel("\n".join(details_lines))
+        details.setObjectName("SubtitleLabel")
+        details.setWordWrap(True)
+        layout.addWidget(details)
+
+        remove_cfg_cb = QCheckBox("Also remove saved preferences and config.json")
+        remove_cfg_cb.setChecked(True)
+        layout.addWidget(remove_cfg_cb)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.setDefault(True)
+        cancel_btn.clicked.connect(dlg.reject)
+        confirm_btn = QPushButton("Uninstall SMOL")
+        confirm_btn.setStyleSheet(
+            "QPushButton { color: #fff1f2; background-color: #be123c; border: 1px solid #fb7185; "
+            "padding: 6px 14px; border-radius: 6px; font-weight: 600; }"
+            "QPushButton:hover { background-color: #e11d48; }"
+        )
+        confirm_btn.clicked.connect(dlg.accept)
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(confirm_btn)
+        layout.addLayout(btn_row)
+
+        if dlg.exec_() == QDialog.Accepted:
+            self.uninstall_requested.emit(remove_cfg_cb.isChecked())
 
     def _select_nav_index(self, idx: int) -> None:
         safe_idx = max(0, min(len(self._NAV_META) - 1, int(idx)))

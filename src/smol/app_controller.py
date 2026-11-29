@@ -180,6 +180,7 @@ class AppController(QObject):
         self.main_window.config_updated.connect(self._apply_updated_config)
         self.main_window.minimized_to_tray.connect(self._on_main_window_minimized_to_tray)
         self.main_window.quit_requested.connect(self.quit_application)
+        self.main_window.uninstall_requested.connect(self.uninstall_application)
         self.main_window.queue_view.cancel_requested.connect(self.cancel_active_batch)
 
         self.app.aboutToQuit.connect(self.stop)
@@ -274,6 +275,40 @@ class AppController(QObject):
         """Explicitly quit SMOL from tray or shortcut, bypassing hide-to-tray."""
         self.main_window.set_hide_on_close(False)
         self.stop()
+        self.app.quit()
+
+    def uninstall_application(self, remove_config: bool = True) -> None:
+        """Cleanly remove SMOL user data, shortcuts, autostart, and packaged files, then exit."""
+        from PyQt5.QtWidgets import QMessageBox
+        from smol.utils.uninstaller import collect_uninstall_targets, perform_uninstall
+
+        plan = collect_uninstall_targets(config_file=self.config_store.path)
+        self.main_window.set_hide_on_close(False)
+        self.stop()
+
+        result = perform_uninstall(
+            plan,
+            remove_config=remove_config,
+            remove_registry=True,
+            launch_deferred_cleanup=True,
+        )
+
+        if result.errors or result.manual_notes:
+            lines = []
+            if result.removed_paths:
+                lines.append(f"Removed {len(result.removed_paths)} item(s).")
+            if result.deferred_cleanup:
+                lines.append(result.deferred_cleanup)
+            if result.manual_notes:
+                lines.extend(result.manual_notes)
+            if result.errors:
+                lines.extend(result.errors)
+            QMessageBox.information(
+                self.main_window,
+                "SMOL Uninstall",
+                "\n".join(lines),
+            )
+
         self.app.quit()
 
     def _apply_theme(self) -> None:
