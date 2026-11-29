@@ -21,6 +21,12 @@ build/*
 !build/windows/
 !build/requirements-win7.txt
 !build/*.spec
+# Build temporaries (appimagetool, staging dirs)
+build/.appimagetool
+build/.appimagetool-extracted/
+build/.AppDir/
+build/.stage_tar/
+build/.stage_deb/
 
 # Testing & coverage
 .pytest_cache/

@@ -38,7 +38,21 @@
 
 ---
 
-## Requirements
+## Download & Install
+
+Pre-built installers are available on the [**GitHub Releases**](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) page:
+
+| Platform | Installer | Notes |
+| --- | --- | --- |
+| **Linux (Debian/Ubuntu/Mint)** | [`smol_0.1.0_amd64.deb`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Double-click to install via Software Center / GDebi. |
+| **Linux (Any distro)** | [`smol-0.1.0-linux-x86_64.tar.gz`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Extract and run `./install.sh` for a user-local install (no `sudo`). |
+| **Linux (AppImage)** | [`SMOL-0.1.0-x86_64.AppImage`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | `chmod +x` and run — self-contained, no installation needed. |
+| **Windows (Installer)** | [`SMOL-0.1.0-Setup.exe`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Double-click to install. Supports Windows 7 SP1, 10, and 11. |
+| **Windows (Portable)** | [`SMOL-0.1.0-win64-portable.zip`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Extract and run `smol.exe` — no installation needed. |
+
+---
+
+## Requirements (Running from Source)
 
 - **Python**: `3.8+`
 - **Python packages** (`requirements.txt`):
@@ -147,12 +161,20 @@ QT_QPA_PLATFORM=offscreen PYTHONPATH=src ./venv/bin/python -m unittest discover 
 
 See [docs/PACKAGING_AND_UNINSTALL.md](docs/PACKAGING_AND_UNINSTALL.md) for full end-user installer routes, **Windows 7 SP1** compatibility prerequisites (Python 3.8.10, `build/requirements-win7.txt`, Inno Setup 6.2.2), and complete uninstallation instructions.
 
-- **Linux (`.deb` + portable `.tar.gz` installer)**:
+**Download pre-built installers:** [GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest)
+
+- **Linux (`.deb` + portable `.tar.gz` + `.AppImage`)**:
   ```bash
-  ./build/scripts/build_linux.sh
+  ./build/scripts/build_linux.sh      # .deb + .tar.gz
+  ./build/scripts/build_appimage.sh   # .AppImage
   ```
 - **Windows 7 / 10 / 11 (`.exe` Inno Setup installer + portable `.zip`)**:
   ```powershell
   .\build\scripts\build_windows.ps1 -Win7Compatible
+  ```
+- **Automated Releases**: Push a `v*` tag to trigger the GitHub Actions release workflow, which builds and publishes all installers to [GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases):
+  ```bash
+  git tag v0.1.0
+  git push origin v0.1.0
   ```
 - **Uninstall**: Use **Engines & About → Advanced & Maintenance ▸ → Uninstall SMOL…** inside the app, Windows **Programs and Features / Installed apps**, `sudo apt purge smol`, or `smol --uninstall`.
