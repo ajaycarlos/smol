@@ -8,9 +8,11 @@ quick Open Folder / Open File actions.
 from pathlib import Path
 from typing import List, Optional, Set
 
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import QMimeData, QUrl, Qt, pyqtSignal
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
+    QApplication,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -89,6 +91,124 @@ def _build_thumbnail(job: CompressionJob, size: int = 48) -> QLabel:
     return thumb
 
 
+class BeforeAfterDialog(QDialog):
+    """Split-screen interactive comparison viewer for original vs compressed image."""
+
+    def __init__(
+        self,
+        job: CompressionJob,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.job = job
+        self.setWindowTitle(f"SMOL Before & After — {job.source_path.name}")
+        self.setMinimumSize(820, 560)
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
+
+        # Header info
+        header = QHBoxLayout()
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        title_lbl = QLabel(self.job.source_path.name)
+        title_lbl.setStyleSheet("font-size: 15px; font-weight: 700;")
+        saved_bytes, _, pct = format_reduction(self.job.original_size, self.job.compressed_size)
+        subtitle_lbl = QLabel(
+            f"{format_bytes(self.job.original_size)} → {format_bytes(self.job.compressed_size)} "
+            f"({pct} reduction, {format_bytes(max(0, saved_bytes))} saved)"
+        )
+        subtitle_lbl.setStyleSheet("color: #38bdf8; font-size: 13px; font-weight: 600;")
+        title_col.addWidget(title_lbl)
+        title_col.addWidget(subtitle_lbl)
+        header.addLayout(title_col, 1)
+
+        close_btn = QPushButton("Close")
+        close_btn.clicked.connect(self.accept)
+        header.addWidget(close_btn)
+        layout.addLayout(header)
+
+        # Split screen container
+        split_layout = QHBoxLayout()
+        split_layout.setSpacing(14)
+
+        # Left: Original
+        orig_card = QFrame()
+        orig_card.setObjectName("Card")
+        orig_lay = QVBoxLayout(orig_card)
+        orig_lay.setContentsMargins(12, 10, 12, 10)
+        orig_lay.setSpacing(8)
+
+        orig_hdr = QLabel(f"ORIGINAL ({format_bytes(self.job.original_size)})")
+        orig_hdr.setObjectName("SectionHeading")
+        orig_lay.addWidget(orig_hdr)
+
+        orig_lbl = QLabel()
+        orig_lbl.setAlignment(Qt.AlignCenter)
+        orig_lbl.setStyleSheet("background-color: #12141c; border-radius: 8px;")
+        if self.job.source_path.exists():
+            pix_orig = QPixmap(str(self.job.source_path))
+            if not pix_orig.isNull():
+                orig_lbl.setPixmap(pix_orig.scaled(380, 420, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                orig_dim = f"{pix_orig.width()} × {pix_orig.height()} px"
+            else:
+                orig_lbl.setText("No Preview")
+                orig_dim = "Image"
+        else:
+            orig_lbl.setText("File moved or replaced")
+            orig_dim = "Original"
+
+        orig_lay.addWidget(orig_lbl, 1)
+        orig_meta = QLabel(orig_dim)
+        orig_meta.setObjectName("SubtitleLabel")
+        orig_meta.setAlignment(Qt.AlignCenter)
+        orig_lay.addWidget(orig_meta)
+        split_layout.addWidget(orig_card, 1)
+
+        # Right: Compressed
+        comp_card = QFrame()
+        comp_card.setObjectName("Card")
+        comp_lay = QVBoxLayout(comp_card)
+        comp_lay.setContentsMargins(12, 10, 12, 10)
+        comp_lay.setSpacing(8)
+
+        comp_hdr = QLabel(f"COMPRESSED ({format_bytes(self.job.compressed_size)}) — {pct}")
+        comp_hdr.setStyleSheet("color: #10b981; font-weight: 700; font-size: 11px;")
+        comp_lay.addWidget(comp_hdr)
+
+        comp_lbl = QLabel()
+        comp_lbl.setAlignment(Qt.AlignCenter)
+        comp_lbl.setStyleSheet("background-color: #12141c; border-radius: 8px;")
+        target_path = (
+            self.job.output_path
+            if (self.job.output_path and self.job.output_path.exists())
+            else self.job.source_path
+        )
+        if target_path and target_path.exists():
+            pix_comp = QPixmap(str(target_path))
+            if not pix_comp.isNull():
+                comp_lbl.setPixmap(pix_comp.scaled(380, 420, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                comp_dim = f"{pix_comp.width()} × {pix_comp.height()} px"
+            else:
+                comp_lbl.setText("No Preview")
+                comp_dim = "Image"
+        else:
+            comp_lbl.setText("No Output File")
+            comp_dim = "Compressed"
+
+        comp_lay.addWidget(comp_lbl, 1)
+        comp_meta = QLabel(f"{comp_dim}  •  Strategy: {self.job.strategy_used or 'Optimized'}")
+        comp_meta.setObjectName("SubtitleLabel")
+        comp_meta.setAlignment(Qt.AlignCenter)
+        comp_lay.addWidget(comp_meta)
+        split_layout.addWidget(comp_card, 1)
+
+        layout.addLayout(split_layout, 1)
+
+
 class _ResultRowWidget(QFrame):
     """Displays metrics, preview, status, and actions for a single job."""
 
@@ -148,6 +268,15 @@ class _ResultRowWidget(QFrame):
 
         actions = QVBoxLayout()
         actions.setSpacing(6)
+
+        # Split-screen before/after preview for images
+        if job.file_type == FileType.IMAGE and (
+            (job.output_path and job.output_path.exists()) or job.source_path.exists()
+        ):
+            compare_btn = QPushButton("Compare 🔍")
+            compare_btn.clicked.connect(self._open_comparison)
+            actions.addWidget(compare_btn)
+
         folder_btn = QPushButton("Open Folder")
         folder_btn.clicked.connect(lambda: reveal_in_file_manager(target_for_open))
         folder_btn.setEnabled(target_for_open.exists())
@@ -158,8 +287,39 @@ class _ResultRowWidget(QFrame):
             open_btn.clicked.connect(lambda: open_file_default(job.output_path))  # type: ignore[arg-type]
             actions.addWidget(open_btn)
 
+        if target_for_open.exists():
+            copy_btn = QPushButton("Copy 📋")
+            copy_btn.clicked.connect(lambda: self._copy_file(target_for_open, copy_btn))
+            actions.addWidget(copy_btn)
+
+        if job.metadata.get("replaced_original"):
+            undo_btn = QPushButton("Undo Replace ↩")
+            undo_btn.setStyleSheet("color: #fbbf24;")
+            undo_btn.clicked.connect(lambda: self._undo_replace(undo_btn))
+            actions.addWidget(undo_btn)
+
         actions.addStretch()
         root.addLayout(actions)
+
+    def _open_comparison(self) -> None:
+        dlg = BeforeAfterDialog(self.job, parent=self)
+        dlg.exec_()
+
+    def _copy_file(self, target_path: Path, button: QPushButton) -> None:
+        app = QApplication.instance()
+        if app:
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(str(target_path))])
+            mime.setText(str(target_path))
+            app.clipboard().setMimeData(mime)
+            button.setText("Copied! ✓")
+
+    def _undo_replace(self, button: QPushButton) -> None:
+        from smol.utils.trash import GLOBAL_TRASH_UNDO_MANAGER
+        restored = GLOBAL_TRASH_UNDO_MANAGER.undo_last()
+        if restored:
+            button.setText("Restored ✓")
+            button.setEnabled(False)
 
     @staticmethod
     def _badge_text(job: CompressionJob) -> str:

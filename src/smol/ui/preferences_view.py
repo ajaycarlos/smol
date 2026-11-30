@@ -125,6 +125,23 @@ class _MediaSettingsTab(QWidget):
         custom_row.addStretch()
         layout.addWidget(self.custom_row_widget)
 
+        # Platform quick limits
+        plat_row = QHBoxLayout()
+        plat_row.setSpacing(8)
+        plat_lbl = QLabel("Platform Ceilings:")
+        plat_lbl.setObjectName("SubtitleLabel")
+        plat_row.addWidget(plat_lbl)
+
+        self.platform_combo = QComboBox()
+        self.platform_combo.addItem("Select platform limit…", None)
+        from smol.config.defaults import PLATFORM_QUICK_LIMITS
+        for p_id, p_label, p_bytes in PLATFORM_QUICK_LIMITS:
+            self.platform_combo.addItem(p_label, (p_label, p_bytes))
+        self.platform_combo.currentIndexChanged.connect(self._on_platform_ceiling_selected)
+        plat_row.addWidget(self.platform_combo)
+        plat_row.addStretch()
+        layout.addLayout(plat_row)
+
         # Quality preference
         qual_lbl = QLabel("QUALITY PREFERENCE")
         qual_lbl.setObjectName("SectionHeading")
@@ -202,6 +219,24 @@ class _MediaSettingsTab(QWidget):
 
         layout.addStretch()
         self.target_mode_radio.toggled.connect(self._sync_enabled_state)
+        self._sync_enabled_state()
+
+    def _on_platform_ceiling_selected(self, index: int) -> None:
+        data = self.platform_combo.currentData()
+        if not data:
+            return
+        _, p_bytes = data
+        self.target_mode_radio.setChecked(True)
+        if "Custom" in self._preset_buttons:
+            for btn in self._preset_buttons.values():
+                btn.setChecked(False)
+            self._preset_buttons["Custom"].setChecked(True)
+        if p_bytes >= 1000 * 1000:
+            self.custom_unit_combo.setCurrentText("MB")
+            self.custom_spin.setValue(round(p_bytes / 1000000.0, 1))
+        else:
+            self.custom_unit_combo.setCurrentText("KB")
+            self.custom_spin.setValue(round(p_bytes / 1000.0, 1))
         self._sync_enabled_state()
 
     def _selected_preset(self) -> str:
@@ -702,6 +737,36 @@ class PreferencesView(QDialog):
         self.notifications_cb.setChecked(bool(self._config.get("show_notifications", True)))
         layout.addWidget(self.notifications_cb)
 
+        self.sounds_cb = QCheckBox("Enable crisp micro-sound effects on petal hover and snap")
+        self.sounds_cb.setChecked(bool(self._config.get("enable_sounds", True)))
+        layout.addWidget(self.sounds_cb)
+
+        # Watched dropzone folder section
+        watch_hdr = QLabel("WATCHED DROPZONE FOLDER")
+        watch_hdr.setObjectName("SectionHeading")
+        layout.addWidget(watch_hdr)
+
+        self.watch_folder_cb = QCheckBox("Automatically compress files dropped into a designated watch folder")
+        self.watch_folder_cb.setChecked(bool(self._config.get("watch_folder_enabled", False)))
+        layout.addWidget(self.watch_folder_cb)
+
+        watch_path_row = QHBoxLayout()
+        self.watch_folder_edit = QLineEdit()
+        self.watch_folder_edit.setPlaceholderText("Select folder to watch (e.g., ~/Downloads/Dropzone)…")
+        self.watch_folder_edit.setText(str(self._config.get("watch_folder_path", "") or ""))
+        browse_watch_btn = QPushButton("Browse…")
+        browse_watch_btn.clicked.connect(self._browse_watch_folder)
+        clear_watch_btn = QPushButton("Clear")
+        clear_watch_btn.clicked.connect(lambda: self.watch_folder_edit.clear())
+        watch_path_row.addWidget(self.watch_folder_edit, 1)
+        watch_path_row.addWidget(browse_watch_btn)
+        watch_path_row.addWidget(clear_watch_btn)
+        layout.addLayout(watch_path_row)
+
+        self.replace_original_cb = QCheckBox("Replace original files (safely moves to OS Trash with Undo support)")
+        self.replace_original_cb.setChecked(bool(self._config.get("safe_replace_original", False)))
+        layout.addWidget(self.replace_original_cb)
+
         safety_note = QLabel(
             "Safety guarantee: SMOL writes to temporary files first and never overwrites original files."
         )
@@ -789,6 +854,15 @@ class PreferencesView(QDialog):
         if chosen:
             self.output_dir_edit.setText(str(Path(chosen)))
 
+    def _browse_watch_folder(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Select Dropzone Folder to Watch",
+            self.watch_folder_edit.text() or str(Path.home()),
+        )
+        if chosen:
+            self.watch_folder_edit.setText(str(Path(chosen)))
+
     def updated_config(self) -> Dict[str, Any]:
         """Collect validated dictionary of updated user preferences."""
         cfg = deepcopy(self._config)
@@ -804,6 +878,10 @@ class PreferencesView(QDialog):
         cfg["output_suffix"] = self.suffix_edit.text().strip() or "_smol"
         cfg["output_directory"] = self.output_dir_edit.text().strip()
         cfg["show_notifications"] = self.notifications_cb.isChecked()
+        cfg["enable_sounds"] = self.sounds_cb.isChecked()
+        cfg["watch_folder_enabled"] = self.watch_folder_cb.isChecked()
+        cfg["watch_folder_path"] = self.watch_folder_edit.text().strip()
+        cfg["safe_replace_original"] = self.replace_original_cb.isChecked()
         cfg["image"] = self.image_tab.to_dict()
         cfg["pdf"] = self.pdf_tab.to_dict()
         cfg["document"] = self.document_tab.to_dict()
