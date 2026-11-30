@@ -17,12 +17,22 @@
 
 ## Why SMOL?
 
-- **Signature Floating Donut Workflow**: Hold `Ctrl` (Left/Right, configurable to `Alt`, `Shift`, `Super`, or any custom key) while dragging a file to summon the 60fps translucent donut right at your cursor — complete with an anti-lasso hold-dwell guard (`300 ms` default).
-- **Radial Target-Size Petals**: Dragging onto the donut fans out instant targets (`50 KB`, `100 KB`, `200 KB`, `500 KB`, `1 MB`, plus `Smallest` and saved `Custom` KB/MB). Drop into the center hole to cancel cleanly.
-- **Instant Unsupported-Format Feedback**: Hovering an unsupported file or folder over the donut immediately greys out the ring and displays `"Unsupported format"` before you drop.
-- **Icon-Only Quick Action Wings**: Drag the donut core slightly to reveal clean, icon-only radial action wings (**Settings**, **Hide SMOL**, **Quit SMOL** — active label shown in the donut center), or keep dragging past the wings to reposition and pin the donut.
-- **Local-First & Non-Destructive**: Zero cloud uploads, zero telemetry. Outputs always write via temporary files first and save safely as `<name>_<target>.<ext>` (never overwriting originals).
-- **Strict Target Ceiling & Quality Profiles**: Searches quality/bitrate levels before gently downscaling, skips files already within target, keeps the original if re-encoding wouldn't reduce size, and reports honestly if a target cannot be reached without hurting legibility.
+- **Signature Floating Donut Workflow**: Hold `Ctrl` (configurable to `Alt`, `Shift`, `Super`, or custom keys) while dragging any file to summon the translucent donut right at your cursor — complete with an anti-lasso hold-dwell guard (`300 ms` default).
+- **Dynamic Current-Size Ring & Reduction Indicators**: Hovering any file over the donut draws an inner dashed ring showing the file's current size relative to the petals, with live `-XX%` reduction badges on primary target petals.
+- **Contextual Petal Presets**: Petals adapt automatically to the dragged file category — image/PDF presets (`50 KB`, `100 KB`, `200 KB`, `500 KB`, `1 MB`) vs audio/video media presets (`5 MB`, `10 MB`, `16 MB`, `25 MB`, `50 MB`).
+- **Crisp Audio Micro-Ticks & Spring Easing**: Tactile audio feedback on petal snap (toggleable in Preferences) paired with smooth spring-physics easing.
+- **Radial Quick-Action Modifier Wings**: Hold `Shift` while dropping to automatically copy the compressed file to clipboard; hold `Alt` to safely replace the original file.
+- **Target-Platform Quick Limits**: One-click platform ceilings for Discord (25 MB), Email attachments (25 MB), WhatsApp (16 MB), Job Portals (500 KB), Government Portals (200 KB), and Web thumbnails (100 KB).
+- **Safe Replace with OS Trash & Undo (`Ctrl+Z`)**: Replace original files safely without data loss — originals are moved to the system Trash (`~/.local/share/Trash` on Linux FreeDesktop specification, Recycle Bin on Windows) and can be restored instantly with `Ctrl+Z` or the Results view.
+- **Clipboard Image Compression (`Ctrl+Shift+V`)**: Instant compression of clipboard screenshots or images directly from the top bar, tray icon, or global shortcut.
+- **Automated Dropzone Folder Watcher**: Configure any folder as a watched dropzone; files dropped into the folder are compressed automatically with write-completion debounce.
+- **Split-Screen Before & After Comparison**: Side-by-side visual comparison for compressed images showing dimensions, sizes, and savings.
+- **Interactive First-Run Playground**: Sandboxed interactive dropzone in the onboarding tour allowing users to try dragging onto petals before compressing live files.
+- **System Tray "Recent Smols" Drawer**: Quick access to recent files with Open, Reveal in File Manager, and Copy File Path actions.
+- **Engine Health & 1-Click Quick Fix**: Live status pills for Ghostscript and FFmpeg with one-click terminal command copy to install missing dependencies.
+- **Headless CLI Mode**: Scriptable command-line compression (`smol --target 200KB file.png`, `smol --smallest file.png`, `--replace`, `--clipboard`, `--json`) without launching the GUI.
+- **OS Context Menu Integration**: Native right-click context menu actions for Windows Explorer, KDE Dolphin, and GNOME Nautilus.
+- **100% Offline & Non-Destructive**: Zero cloud uploads, zero telemetry. Outputs always write via temporary files first and save safely as `<name>_<target>.<ext>`.
 
 ---
 
@@ -38,46 +48,58 @@
 
 ---
 
+## Headless CLI Usage
+
+SMOL features a headless command-line mode that executes without starting the desktop interface:
+
+```bash
+# Compress file to a target size ceiling
+smol --target 200KB report.pdf
+smol -t 1.5MB photo.png
+
+# Max compact mode (smallest possible size)
+smol --smallest video.mp4
+
+# Safely replace original (moves original to trash with undo support)
+smol --smallest --replace image.png
+
+# Grab and compress image currently on the clipboard
+smol --clipboard --target 100KB
+
+# Output to custom directory
+smol --target 500KB -o ~/Documents/Compressed/ photos/*.jpg
+
+# Machine-readable JSON output for scripting & automation pipelines
+smol --target 200KB --json photo.png
+```
+
+---
+
 ## Download & Install
 
-Pre-built, ready-to-run release assets are published directly on **[GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest)**:
+Pre-built release assets are published directly on **[GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest)**:
 
 | Platform | Package | Type | How to Run |
 | --- | --- | --- | --- |
-| **Linux (Ubuntu / Mint / Debian)** | [`smol_0.1.0_amd64.deb`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Installer | Double-click to install via Software Center / GDebi |
-| **Linux (Any Distro)** | [`SMOL-0.1.0-x86_64.AppImage`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Portable AppImage | Mark executable (`chmod +x`) and double-click |
-| **Linux (User-Local)** | [`smol-0.1.0-linux-x86_64.tar.gz`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Tarball | Extract and run `./install.sh` (zero `sudo` required) |
-| **Windows (7 SP1 / 10 / 11)** | [`SMOL-0.1.0-Setup.exe`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Inno Setup Installer | Double-click to install (per-user, no admin prompt needed) |
-| **Windows (Portable)** | [`SMOL-0.1.0-win64-portable.zip`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Portable ZIP | Extract and launch `smol.exe` directly |
+| **Linux (Ubuntu / Mint / Debian)** | `smol_*_amd64.deb` | Installer | Double-click to install via Software Center / GDebi |
+| **Linux (Any Distro)** | `SMOL-*-x86_64.AppImage` | Portable AppImage | Mark executable (`chmod +x`) and double-click |
+| **Linux (User-Local)** | `smol-*-linux-x86_64.tar.gz` | Tarball | Extract and run `./install.sh` (zero `sudo` required) |
+| **Windows (7 SP1 / 10 / 11)** | `SMOL-*-Setup.exe` | Inno Setup Installer | Double-click to install (per-user, no admin prompt needed) |
+| **Windows (Portable)** | `SMOL-*-win64-portable.zip` | Portable ZIP | Extract and launch `smol.exe` directly |
 
-### 🐧 Linux Installation & Running
+### Package Managers
+- **Winget (Windows)**: Manifest template located at `packaging/winget/smol.yaml`
+- **Scoop (Windows)**: Manifest template located at `packaging/scoop/smol.json`
+- **Flatpak (Linux)**: Manifest located at `packaging/flatpak/com.github.ajaycarlos.smol.yaml`
+- **AUR (Arch Linux)**: PKGBUILD template located at `packaging/aur/PKGBUILD`
 
-- **Debian, Ubuntu, or Linux Mint (`.deb`)**:
-  1. Download **`smol_0.1.0_amd64.deb`** from [GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest).
-  2. Double-click the file to open your system's Software Installer or GDebi, then click **Install**.
-  3. Launch **SMOL** from your application menu under **Accessories / Utilities**.
-  - **Clean Uninstall**: `sudo apt purge smol` or use the in-app uninstaller.
-- **Standalone AppImage (`.AppImage` — All Linux Distributions)**:
-  1. Download **`SMOL-0.1.0-x86_64.AppImage`**.
-  2. Right-click the file → **Properties** → **Permissions** → check **Allow executing file as program** (or run `chmod +x SMOL-0.1.0-x86_64.AppImage` in terminal).
-  3. Double-click the AppImage to launch SMOL immediately without altering system packages.
-  - **Clean Uninstall**: Simply delete the `.AppImage` file.
-- **User-Local Tarball (`.tar.gz` — Zero-Root Desktop Install)**:
-  1. Download and extract **`smol-0.1.0-linux-x86_64.tar.gz`**.
-  2. Open the extracted folder and run `./install.sh`. This places files in `~/.local/share/smol/` and registers desktop menu icons.
-  - **Clean Uninstall**: Run `./uninstall.sh` inside the extracted directory.
-
-### 🪟 Windows Installation & Running
-
-- **Guided Windows Setup (`.exe`)**:
-  1. Download **`SMOL-0.1.0-Setup.exe`** from [GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest).
-  2. Double-click the installer and follow the setup wizard. Installs cleanly to your user profile without administrator UAC prompts.
-  3. Launch **SMOL** from the Start Menu or Desktop shortcut.
-  - **Clean Uninstall**: Open **Settings → Apps → Installed apps** (Win 10/11) or **Control Panel → Programs and Features** (Win 7) and select **Uninstall**, or use the in-app uninstaller.
-- **Portable Windows Archive (`.zip`)**:
-  1. Download and extract **`SMOL-0.1.0-win64-portable.zip`**.
-  2. Double-click **`smol.exe`** inside the folder to run SMOL right away.
-  - **Clean Uninstall**: Delete the extracted folder.
+### OS Context Menu Integration
+- **Linux (KDE Dolphin & GNOME Nautilus)**:
+  ```bash
+  ./build/linux/context-menus/install_context_menus.sh
+  ```
+- **Windows Explorer**:
+  Double-click `build/windows/smol_context_menu.reg` to register right-click options for all files (revert anytime via `smol_context_menu_remove.reg`).
 
 ---
 
@@ -108,67 +130,24 @@ python3 -m venv venv
 ./run_smol.sh
 ```
 
-Or activate `venv` directly:
-
+Or run headless CLI operations directly:
 ```bash
-source venv/bin/activate
-PYTHONPATH=src python3 -m smol.main
+./venv/bin/python -m smol.main --version
+./venv/bin/python -m smol.main --target 200KB sample.png
 ```
-
-Or install SMOL in editable mode inside `venv` and invoke `smol`:
-
-```bash
-source venv/bin/activate
-pip install -e .
-smol
-```
-
-> **Note**: If `PYTHONPATH=src python3 -m smol.main` is invoked with system `/usr/bin/python3` when `venv/` exists at the repo root, SMOL automatically detects missing runtime packages and re-launches with `venv/bin/python3` (disable with `SMOL_NO_VENV_REEXEC=1`).
 
 ---
 
 ## Everyday Workflows
 
-1. **Quick Floating Drop (Global)**: Hold `Ctrl` + drag any supported file on your desktop → hover onto a radial petal (`50 KB` – `1 MB`, `Smallest`, or `Custom`) → release to compress.
-2. **Pinned Mode (`Summon SMOL` / `Ctrl+Shift+S`)**: Click **Summon SMOL** in the dashboard or system tray to keep the donut pinned on screen for repeated drag-and-drop batches.
-3. **Quick Actions & Repositioning**: Drag the donut core slightly to fan out the icon-only **Settings**, **Hide SMOL**, and **Quit SMOL** wings, or drag further past them (or double-click + drag) to move the donut anywhere on screen.
-4. **Dashboard Navigation**:
-   - **Overview**: Quick 3-step summary, active defaults, and supported formats at a glance.
-   - **Presets & Formats**: Configure per-category target ceilings, quality profiles, EXIF preservation, output suffix (`_smol`), and output folder.
-   - **Activity & Results**: Track live batch progress and open compressed files/folders with savings metrics.
-   - **Donut & Shortcuts**: Customize trigger key, hold-dwell delay, theme (`Auto` / `Dark` / `Light`), donut scale (`70%` – `150%`), and placement.
-   - **Engines & About**: Live status of Pillow, Ghostscript, built-in ZIP/XML engine, and FFmpeg.
-
-Configuration is stored locally at:
-- **Linux**: `~/.config/smol/config.json`
-- **Windows**: `%APPDATA%\SMOL\config.json`
-
----
-
-## Brand Identity & Assets
-
-SMOL's visual identity (`assets/`) uses the signature **Indigo (`#6366F1`) → Sky Cyan (`#38BDF8`)** donut palette on **Obsidian (`#13141A`)** with bundled **Cantarell** typography (`SIL OFL 1.1`):
-
-- `assets/icons/` — App icons (`smol_app_icon*.png`, `smol.ico`, `smol_mark.svg`), tray icon (`smol_tray.png`), donut mark (`smol_donut_ring.png`)
-- `assets/brand/` — Hero banner (`smol_hero_banner.png`), dark/light wordmarks (`smol_wordmark_{dark,light}.{png,svg}`), `brand_guidelines.md`
-- `assets/social/` — GitHub social preview (`1280x640`), X avatar & header (`400x400`, `1500x500`), Instagram avatar, post & story (`320x320`, `1080x1080`, `1080x1920`)
-- `assets/fonts/` — Bundled `Cantarell` font weights (`Regular`, `Bold`, `ExtraBold`)
-
-All brand assets can be regenerated reproducibly via:
-
-```bash
-QT_QPA_PLATFORM=offscreen ./venv/bin/python build/scripts/generate_assets.py
-```
-
----
-
-## Platform Support Status
-
-| Platform | Status | Notes |
-| --- | --- | --- |
-| **Linux Mint (X11)** | **Tested** | Verified with the `unittest` suite and local runtime checks (global trigger + drag, radial donut, Pillow, Ghostscript, FFmpeg). |
-| **Linux (Wayland)** | **Limited** | Global key hooks and global window positioning are restricted by Wayland compositor security. SMOL detects Wayland automatically and supports manual **Summon SMOL** (`Ctrl+Shift+S`). |
-| **Windows 7 / 10 / 11** | **Untested / Experimental** | Windows hooks and build scripts are included, pending live hardware verification. Note that Windows UIPI blocks drag-and-drop from elevated windows into standard-privilege apps. |
+1. **Quick Floating Drop (Global)**: Hold `Ctrl` + drag any supported file on your desktop → hover onto a radial petal (`50 KB` – `1 MB` for images/PDFs, `5 MB` – `50 MB` for video/audio) → release to compress.
+2. **Dynamic Reduction Preview**: Watch the current-size dashed ring and `-XX%` reduction percentage badge live on the petals before dropping.
+3. **Quick-Action Modifiers**: Hold `Shift` during drop to copy result to clipboard, or hold `Alt` to replace original with trash undo.
+4. **Target Platform Limits**: Choose preset limits like Discord (25 MB), WhatsApp (16 MB), or Job Portal (500 KB) in Presets & Formats.
+5. **Dropzone Folder**: Set any folder as a watched dropzone in Preferences; drop files in your file manager to compress automatically in background.
+6. **Split-Screen Compare**: Click `Compare 🔍` in Results to inspect side-by-side original vs compressed images.
+7. **Clipboard Compression**: Press `Ctrl+Shift+V` or click `Clipboard 📋` to compress clipboard screenshots immediately.
+8. **Undo Replacement**: Press `Ctrl+Z` or click `Undo Replace ↩` to restore original files moved to Trash.
 
 ---
 
@@ -184,26 +163,20 @@ For headless environments without an X11 display:
 QT_QPA_PLATFORM=offscreen PYTHONPATH=src ./venv/bin/python -m unittest discover -s tests -v
 ```
 
+Python 3.8 AST Compatibility Check:
+```bash
+./venv/bin/python -c "
+import ast
+from pathlib import Path
+for root in ('src', 'tests', 'build'):
+    for path in sorted(Path(root).rglob('*.py')):
+        ast.parse(path.read_text(encoding='utf-8'), filename=str(path), feature_version=(3, 8))
+print('AST 3.8 OK')
+"
+```
+
 ---
 
 ## Packaging, Installers & Uninstallation
 
-See [docs/PACKAGING_AND_UNINSTALL.md](docs/PACKAGING_AND_UNINSTALL.md) for full end-user installer routes, **Windows 7 SP1** compatibility prerequisites (Python 3.8.10, `build/requirements-win7.txt`, Inno Setup 6.2.2), and complete uninstallation instructions.
-
-**Download pre-built installers:** [GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest)
-
-- **Linux (`.deb` + portable `.tar.gz` + `.AppImage`)**:
-  ```bash
-  ./build/scripts/build_linux.sh      # .deb + .tar.gz
-  ./build/scripts/build_appimage.sh   # .AppImage
-  ```
-- **Windows 7 / 10 / 11 (`.exe` Inno Setup installer + portable `.zip`)**:
-  ```powershell
-  .\build\scripts\build_windows.ps1 -Win7Compatible
-  ```
-- **Automated Releases**: Push a `v*` tag to trigger the GitHub Actions release workflow, which builds and publishes all installers to [GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases):
-  ```bash
-  git tag v0.1.0
-  git push origin v0.1.0
-  ```
-- **Uninstall**: Use **Engines & About → Advanced & Maintenance ▸ → Uninstall SMOL…** inside the app, Windows **Programs and Features / Installed apps**, `sudo apt purge smol`, or `smol --uninstall`.
+See [docs/PACKAGING_AND_UNINSTALL.md](docs/PACKAGING_AND_UNINSTALL.md) for full end-user installer routes, **Windows 7 SP1** compatibility prerequisites (Python 3.8.10, `build/requirements-win7.txt`, Inno Setup 6.2.2), package manager manifests, and uninstallation instructions.

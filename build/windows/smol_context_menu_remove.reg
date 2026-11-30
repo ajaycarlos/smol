@@ -1,0 +1,8 @@
+Windows Registry Editor Version 5.00
+
+; ==============================================================================
+; SMOL Windows Explorer Right-Click Context Menu Removal
+; Reverts context menu registrations made by smol_context_menu.reg
+; ==============================================================================
+
+[-HKEY_CURRENT_USER\Software\Classes\*\shell\SMOL]

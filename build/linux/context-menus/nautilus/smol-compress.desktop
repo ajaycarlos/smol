@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=SMOL File Compressor
+MimeType=image/*;application/pdf;video/*;audio/*;application/zip;
+Actions=smolTarget200k;smolSmallest;smolGui;
+
+[Desktop Action smolTarget200k]
+Name=Compress to 200KB (SMOL)
+Exec=smol --target 200KB %F
+
+[Desktop Action smolSmallest]
+Name=Compress to Smallest (SMOL)
+Exec=smol --smallest %F
+
+[Desktop Action smolGui]
+Name=Open in SMOL
+Exec=smol --gui %F

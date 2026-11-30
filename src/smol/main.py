@@ -93,17 +93,19 @@ def _install_signal_handlers(app, controller) -> object:
     return pump
 
 
-def main(lock_path: Optional[str] = None) -> int:
+def main(lock_path: Optional[str] = None, argv: Optional[object] = None) -> int:
     """Bootstrap and start the SMOL desktop application."""
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
 
-    if "--uninstall" in sys.argv[1:]:
+    args_list = list(sys.argv[1:] if argv is None else argv)
+
+    if "--uninstall" in args_list:
         from smol.utils.uninstaller import collect_uninstall_targets, perform_uninstall
 
-        keep_config = "--keep-config" in sys.argv[1:]
+        keep_config = "--keep-config" in args_list
         plan = collect_uninstall_targets()
         result = perform_uninstall(
             plan,
@@ -120,6 +122,12 @@ def main(lock_path: Optional[str] = None) -> int:
         for err in result.errors:
             logger.error("Uninstall error: %s", err)
         return 1 if result.errors else 0
+
+    from smol.cli import execute_cli, is_cli_command
+
+    if is_cli_command(args_list):
+        maybe_reexec_into_project_venv(args_list, logger_obj=logger)
+        return execute_cli(args_list)
 
     if not _preflight_environment():
         return 1

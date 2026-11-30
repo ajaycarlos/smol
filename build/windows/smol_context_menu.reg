@@ -1,0 +1,36 @@
+Windows Registry Editor Version 5.00
+
+; ==============================================================================
+; SMOL Windows Explorer Right-Click Context Menu
+; Compatible with Windows 7 SP1, Windows 10, and Windows 11
+; Adds cascading "Compress with SMOL" menu for all file types
+; ==============================================================================
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\SMOL]
+"MUIVerb"="Compress with SMOL"
+"SubCommands"=""
+"Icon"="\"%LOCALAPPDATA%\\Programs\\SMOL\\smol.exe\",0"
+
+; Submenu 1: Target 200KB
+[HKEY_CURRENT_USER\Software\Classes\*\shell\SMOL\shell\1_Target200K]
+@="Compress to 200KB"
+"Icon"="\"%LOCALAPPDATA%\\Programs\\SMOL\\smol.exe\",0"
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\SMOL\shell\1_Target200K\command]
+@="\"%LOCALAPPDATA%\\Programs\\SMOL\\smol.exe\" --target 200KB \"%1\""
+
+; Submenu 2: Smallest
+[HKEY_CURRENT_USER\Software\Classes\*\shell\SMOL\shell\2_Smallest]
+@="Compress to Smallest Size"
+"Icon"="\"%LOCALAPPDATA%\\Programs\\SMOL\\smol.exe\",0"
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\SMOL\shell\2_Smallest\command]
+@="\"%LOCALAPPDATA%\\Programs\\SMOL\\smol.exe\" --smallest \"%1\""
+
+; Submenu 3: Open in GUI
+[HKEY_CURRENT_USER\Software\Classes\*\shell\SMOL\shell\3_OpenGUI]
+@="Open in SMOL Window"
+"Icon"="\"%LOCALAPPDATA%\\Programs\\SMOL\\smol.exe\",0"
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\SMOL\shell\3_OpenGUI\command]
+@="\"%LOCALAPPDATA%\\Programs\\SMOL\\smol.exe\" --gui \"%1\""

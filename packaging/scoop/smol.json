@@ -1,0 +1,29 @@
+{
+  "version": "1.0.0",
+  "description": "Offline drag-and-drop file compressor with signature radial donut target selector.",
+  "homepage": "https://github.com/ajaycarlos/smol-DnD-file-compressor",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/download/v1.0.0/SMOL-1.0.0-win64-portable.zip",
+      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "bin": "smol.exe",
+  "shortcuts": [
+    [
+      "smol.exe",
+      "SMOL"
+    ]
+  ],
+  "checkver": {
+    "github": "https://github.com/ajaycarlos/smol-DnD-file-compressor"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/download/v$version/SMOL-$version-win64-portable.zip"
+      }
+    }
+  }
+}

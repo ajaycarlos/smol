@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton-1.6.0.schema.json
+PackageIdentifier: ajaycarlos.smol
+PackageVersion: 1.0.0
+PackageName: SMOL
+Publisher: ajaycarlos
+PublisherUrl: https://github.com/ajaycarlos
+License: MIT
+LicenseUrl: https://github.com/ajaycarlos/smol-DnD-file-compressor/blob/main/LICENSE
+ShortDescription: Offline drag-and-drop file compressor with signature radial donut target selector.
+Description: |
+  SMOL is an offline file compressor for images, PDFs, media, and docs.
+  Hold the trigger key, drag any file over the donut ring, and release at your desired target size.
+  Runs 100% locally with zero cloud telemetry or account requirements.
+Moniker: smol
+Tags:
+  - compression
+  - compressor
+  - image-compressor
+  - pdf-compressor
+  - donut
+  - offline
+Installers:
+  - Architecture: x64
+    InstallerType: inno
+    InstallerUrl: https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/download/v1.0.0/SMOL-1.0.0-Setup.exe
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    Scope: user
+ManifestType: singleton
+ManifestVersion: 1.6.0

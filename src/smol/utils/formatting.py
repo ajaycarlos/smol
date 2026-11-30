@@ -30,6 +30,11 @@ def format_reduction(original_bytes: int, final_bytes: int) -> Tuple[int, float,
     return saved, pct, f"+{abs(pct):.1f}%"
 
 
+def format_percent(pct: float) -> str:
+    """Format percentage value cleanly."""
+    return f"{max(0.0, float(pct)):.1f}%"
+
+
 def format_duration_ms(elapsed_ms: int) -> str:
     """Format elapsed milliseconds cleanly."""
     if elapsed_ms < 1000:

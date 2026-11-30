@@ -1,0 +1,22 @@
+app-id: com.github.ajaycarlos.smol
+runtime: org.kde.Platform
+runtime-version: '5.15-23.08'
+sdk: org.kde.Sdk
+command: smol
+finish-args:
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --filesystem=host
+  - --device=dri
+modules:
+  - name: smol
+    buildsystem: simple
+    build-commands:
+      - pip3 install --no-index --find-links=file://${PWD} --prefix=${FLATPAK_DEST} .
+      - install -Dm644 build/linux/smol.desktop ${FLATPAK_DEST}/share/applications/com.github.ajaycarlos.smol.desktop
+      - install -Dm644 src/smol/assets/icons/smol.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/com.github.ajaycarlos.smol.png
+    sources:
+      - type: git
+        url: https://github.com/ajaycarlos/smol-DnD-file-compressor.git
+        tag: v1.0.0

@@ -1,6 +1,6 @@
 # Cross-Platform Packaging & Complete Uninstallation Guide
 
-This guide covers building end-user installers for **Windows (7 SP1, 10, 11)** and **Linux**, as well as completely uninstalling SMOL from any system.
+This guide covers building end-user installers for **Windows (7 SP1, 10, 11)** and **Linux**, installing via package managers, setting up OS context menus, and completely uninstalling SMOL from any system.
 
 ---
 
@@ -12,24 +12,60 @@ Pre-built installers for every release are published at:
 
 | File | Platform | How to Use |
 | --- | --- | --- |
-| `smol_0.1.0_amd64.deb` | Linux (Debian/Ubuntu/Mint) | Double-click to install via Software Center / GDebi |
-| `smol-0.1.0-linux-x86_64.tar.gz` | Linux (Any distro) | Extract → `./install.sh` (user-local, no sudo) |
-| `SMOL-0.1.0-x86_64.AppImage` | Linux (Any distro) | `chmod +x` and run — self-contained |
-| `SMOL-0.1.0-Setup.exe` | Windows 7 SP1 / 10 / 11 | Double-click to install |
-| `SMOL-0.1.0-win64-portable.zip` | Windows | Extract and run `smol.exe` |
+| `smol_*_amd64.deb` | Linux (Debian/Ubuntu/Mint) | Double-click to install via Software Center / GDebi |
+| `smol-*-linux-x86_64.tar.gz` | Linux (Any distro) | Extract → `./install.sh` (user-local, no sudo) |
+| `SMOL-*-x86_64.AppImage` | Linux (Any distro) | `chmod +x` and run — self-contained |
+| `SMOL-*-Setup.exe` | Windows 7 SP1 / 10 / 11 | Double-click to install |
+| `SMOL-*-win64-portable.zip` | Windows | Extract and run `smol.exe` |
 
-**Automated Release Publishing**: Push a Git tag to trigger the GitHub Actions release workflow:
+**Automated Release Publishing**: Push a Git tag matching `v*` to trigger the GitHub Actions release workflow:
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v1.0.0
+git push origin v1.0.0
 ```
 
 ---
 
-## 1. End-User Installation (No Terminal Required)
+## 1. Package Managers & System Integration
+
+### Windows Package Managers
+- **Winget**: Manifest template is located in `packaging/winget/smol.yaml`.
+  ```powershell
+  winget install --manifest packaging/winget/smol.yaml
+  ```
+- **Scoop**: Manifest template is located in `packaging/scoop/smol.json`.
+  ```powershell
+  scoop install packaging/scoop/smol.json
+  ```
+
+### Linux Package Managers
+- **Flatpak**: Manifest is located in `packaging/flatpak/com.github.ajaycarlos.smol.yaml`.
+  ```bash
+  flatpak-builder --user --install --force-clean build-dir packaging/flatpak/com.github.ajaycarlos.smol.yaml
+  ```
+- **AUR (Arch Linux)**: PKGBUILD is located in `packaging/aur/PKGBUILD`.
+  ```bash
+  cd packaging/aur && makepkg -si
+  ```
+
+### OS Right-Click Context Menus
+- **Linux (KDE Dolphin & GNOME Nautilus)**:
+  Run the bundled helper installer:
+  ```bash
+  ./build/linux/context-menus/install_context_menus.sh
+  ```
+  This registers:
+  - KDE Dolphin ServiceMenu actions (`Compress to 200KB`, `Compress to Smallest`, `Open in SMOL`)
+  - GNOME Nautilus context scripts in `~/.local/share/nautilus/scripts/`
+- **Windows Explorer**:
+  Double-click `build/windows/smol_context_menu.reg` to register right-click cascading menus under `Compress with SMOL`. To remove at any time, double-click `build/windows/smol_context_menu_remove.reg`.
+
+---
+
+## 2. End-User Installation (No Terminal Required)
 
 ### Windows (Windows 7 SP1, Windows 10, Windows 11)
-1. Download and double-click **`SMOL-0.1.0-Setup.exe`** (or extract `SMOL-0.1.0-win64-portable.zip` and run `smol.exe`).
+1. Download and double-click **`SMOL-*-Setup.exe`** (or extract `SMOL-*-win64-portable.zip` and run `smol.exe`).
 2. Follow the setup wizard — per-user installation works without administrator UAC prompts, and optionally creates a Desktop shortcut and login autostart entry.
 3. Launch **SMOL** from the Start Menu or Desktop shortcut.
 
@@ -46,15 +82,15 @@ To ensure SMOL runs reliably on **Windows 7 SP1** as well as Windows 10 and 11:
 
 ### Linux (Linux Mint, Ubuntu, Debian & General Desktop)
 - **Debian / Ubuntu / Linux Mint (Recommended, zero terminal)**:
-  Double-click **`smol_0.1.0_amd64.deb`** to open it in Software Install / GDebi and click **Install**. SMOL will appear in your Application Menu under **Utilities / Accessories**.
+  Double-click **`smol_*_amd64.deb`** to open it in Software Install / GDebi and click **Install**. SMOL will appear in your Application Menu under **Utilities / Accessories**.
 - **Any Linux Distribution (AppImage — no installation)**:
-  Download **`SMOL-0.1.0-x86_64.AppImage`**, mark it executable (`chmod +x`), and double-click to run. No installation needed; the AppImage is fully self-contained.
+  Download **`SMOL-*-x86_64.AppImage`**, mark it executable (`chmod +x`), and double-click to run. No installation needed; the AppImage is fully self-contained.
 - **Any Linux Distribution (Portable User-Local Bundle)**:
-  Extract **`smol-0.1.0-linux-x86_64.tar.gz`** and run `./install.sh` (installs to `~/.local/share/smol/`, `~/.local/bin/smol`, `~/.local/share/applications/smol.desktop`, and hicolor icons without `sudo`).
+  Extract **`smol-*-linux-x86_64.tar.gz`** and run `./install.sh` (installs to `~/.local/share/smol/`, `~/.local/bin/smol`, `~/.local/share/applications/smol.desktop`, and hicolor icons without `sudo`).
 
 ---
 
-## 2. Building Installers from Source
+## 3. Building Installers from Source
 
 ### Linux
 ```bash
@@ -66,9 +102,9 @@ To ensure SMOL runs reliably on **Windows 7 SP1** as well as Windows 10 and 11:
 ```
 Outputs in `dist/`:
 - `dist/smol/` — Standalone PyInstaller bundle
-- `dist/smol-0.1.0-linux-x86_64.tar.gz` — User-local installer tarball
-- `dist/smol_0.1.0_amd64.deb` — Double-clickable `.deb` package (when `dpkg-deb` is available)
-- `dist/SMOL-0.1.0-x86_64.AppImage` — Self-contained AppImage
+- `dist/smol-*-linux-x86_64.tar.gz` — User-local installer tarball
+- `dist/smol_*_amd64.deb` — Double-clickable `.deb` package (when `dpkg-deb` is available)
+- `dist/SMOL-*-x86_64.AppImage` — Self-contained AppImage
 
 ### Windows (PowerShell)
 For Windows 7 SP1 + 10 + 11 compatible builds (using Python 3.8.10):
@@ -81,14 +117,14 @@ For Windows 10/11 only (Python 3.8+):
 ```
 Outputs in `dist/`:
 - `dist/smol/` — Standalone PyInstaller bundle
-- `dist/SMOL-0.1.0-win64-portable.zip` — Portable archive
-- `dist/SMOL-0.1.0-Setup.exe` — Windows installer (when Inno Setup 6.2.2 `ISCC.exe` is installed)
+- `dist/SMOL-*-win64-portable.zip` — Portable archive
+- `dist/SMOL-*-Setup.exe` — Windows installer (when Inno Setup 6.2.2 `ISCC.exe` is installed)
 
 > **Optional Engines**: Place `gs` (Linux) or `gswin64c.exe` + DLLs (Windows) in `binaries/<os>/` and `ffmpeg` / `ffprobe` before building if you want PDF and audio/video engines bundled offline.
 
 ---
 
-## 3. Clean & Complete Uninstallation
+## 4. Clean & Complete Uninstallation
 
 SMOL never leaves behind hidden background services or stray telemetry.
 
@@ -97,20 +133,11 @@ SMOL never leaves behind hidden background services or stray telemetry.
 2. Navigate to **Engines & About** in the left sidebar.
 3. Scroll to the bottom and expand **Advanced & Maintenance ▸**.
 4. Click **Uninstall SMOL…** and confirm.
-   - Stops global key hooks, hides the tray icon and donut, releases `smol.lock`, clears temp files, removes `~/.config/smol/` (or `%APPDATA%\SMOL\`), removes autostart entries, removes desktop/Start Menu shortcuts, and launches deferred cleanup for packaged binaries (while safely preserving source checkouts if running from git).
+   - Stops global key hooks, hides the tray icon and donut, releases `smol.lock`, clears temp files, removes `~/.config/smol/` (or `%APPDATA%\SMOL\`), removes autostart entries, removes desktop/Start Menu shortcuts, and launches deferred cleanup for packaged binaries.
 
-### Option B: Standard OS Uninstallation
-- **Windows (Installer)**: Open **Settings → Apps → Installed apps** (Win 10/11) or **Control Panel → Programs and Features** (Win 7) and uninstall **SMOL**. The Inno Setup uninstaller runs `smol.exe --uninstall` to remove `%APPDATA%\SMOL`, `smol.lock`, and the `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SMOL` startup key, then deletes the application folder and shortcuts.
-- **Linux (`.deb` package)**:
-  ```bash
-  smol --uninstall
-  sudo apt purge smol
-  ```
-- **Linux (Tarball user-local install)**:
-  Run `./uninstall.sh` from the extracted archive (or `smol --uninstall`).
-- **Linux (AppImage)**: Simply delete the `.AppImage` file. Run `smol --uninstall` first if you want to also remove config files from `~/.config/smol/`.
-- **CLI cleanup flag** (any platform):
-  ```bash
-  smol --uninstall
-  ```
-  (Pass `--keep-config` to preserve `config.json`.)
+### Option B: Command Line
+```bash
+smol --uninstall
+# Or to keep custom config settings:
+smol --uninstall --keep-config
+```

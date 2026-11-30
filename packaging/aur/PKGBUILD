@@ -1,0 +1,27 @@
+# Maintainer: ajaycarlos <ajaycarlos@users.noreply.github.com>
+pkgname=smol-bin
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Offline drag-and-drop file compressor with signature radial donut target selector"
+arch=('x86_64')
+url="https://github.com/ajaycarlos/smol-DnD-file-compressor"
+license=('MIT')
+depends=('ghostscript' 'ffmpeg')
+provides=('smol')
+conflicts=('smol')
+source_x86_64=("https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/download/v${pkgver}/smol-${pkgver}-linux-x86_64.tar.gz")
+sha256sums_x86_64=('SKIP')
+
+package() {
+    cd "${srcdir}/smol-${pkgver}-linux-x86_64"
+    install -d "${pkgdir}/opt/smol"
+    cp -r * "${pkgdir}/opt/smol/"
+
+    install -d "${pkgdir}/usr/bin"
+    ln -sf "/opt/smol/smol" "${pkgdir}/usr/bin/smol"
+
+    install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/smol.desktop" \
+        "${pkgdir}/usr/share/applications/smol.desktop"
+    install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/icon.png" \
+        "${pkgdir}/usr/share/icons/hicolor/256x256/apps/smol.png"
+}

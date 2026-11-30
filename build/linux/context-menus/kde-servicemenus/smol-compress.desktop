@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Service
+MimeType=image/*;application/pdf;video/*;audio/*;application/zip;application/vnd.openxmlformats-officedocument.wordprocessingml.document;
+Actions=smolTarget200k;smolSmallest;smolGui;
+X-KDE-Submenu=SMOL Compressor
+X-KDE-Submenu[es]=Compresor SMOL
+X-KDE-Submenu[de]=SMOL Kompressor
+X-KDE-Submenu[fr]=Compresseur SMOL
+
+[Desktop Action smolTarget200k]
+Name=Compress to 200KB
+Icon=smol
+Exec=smol --target 200KB %F
+
+[Desktop Action smolSmallest]
+Name=Compress to Smallest Size
+Icon=smol
+Exec=smol --smallest %F
+
+[Desktop Action smolGui]
+Name=Open in SMOL Window
+Icon=smol
+Exec=smol --gui %F
