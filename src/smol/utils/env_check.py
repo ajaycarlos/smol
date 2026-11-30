@@ -239,5 +239,6 @@ def maybe_reexec_into_project_venv(
             env=env,
         )
         sys.exit(rc)
+        return
 
     os.execve(str(venv_python), [str(venv_python), "-m", "smol.main", *argv], env)
