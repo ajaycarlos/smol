@@ -250,8 +250,6 @@ def update_linux_desktop_caches(data_home: Optional[Path] = None) -> None:
 
 def mask_linux_system_desktop_entry(data_home: Optional[Path] = None) -> bool:
     """Mask system-wide desktop entry for current user per XDG spec if root uninstall isn't possible."""
-    if not sys.platform.startswith("linux"):
-        return False
     try:
         home = Path.home()
         user_apps = (data_home / "applications") if data_home is not None else (
