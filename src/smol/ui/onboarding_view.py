@@ -88,6 +88,53 @@ class OnboardingView(QDialog):
 
         layout.addLayout(steps_grid)
 
+        # Interactive First-Run Playground / Sandbox
+        sandbox_card = QFrame()
+        sandbox_card.setObjectName("Card")
+        sandbox_card.setStyleSheet("background-color: #141724; border: 1px solid #2a2e45; border-radius: 8px;")
+        sb_layout = QVBoxLayout(sandbox_card)
+        sb_layout.setContentsMargins(14, 12, 14, 12)
+        sb_layout.setSpacing(8)
+
+        sb_title = QLabel("INTERACTIVE SANDBOX PLAYGROUND")
+        sb_title.setObjectName("SectionHeading")
+        sb_layout.addWidget(sb_title)
+
+        sb_desc = QLabel(
+            "Try SMOL right now in this sandbox! Click 'Simulate Drag (Sample 2.4 MB)' to experience the donut interaction:"
+        )
+        sb_desc.setObjectName("SubtitleLabel")
+        sb_desc.setWordWrap(True)
+        sb_layout.addWidget(sb_desc)
+
+        sim_row = QHBoxLayout()
+        self.sim_btn = QPushButton("Simulate Drag (Sample 2.4 MB) 🖼")
+        self.sim_btn.setStyleSheet("font-weight: 600; padding: 6px 12px;")
+        sim_row.addWidget(self.sim_btn)
+
+        self.sim_status = QLabel("Ready — click to test drop")
+        self.sim_status.setStyleSheet("color: #94a3b8; font-size: 12px;")
+        sim_row.addWidget(self.sim_status, 1)
+        sb_layout.addLayout(sim_row)
+
+        self.sim_petals_row = QHBoxLayout()
+        self.sim_petals_row.setSpacing(6)
+        self._sim_buttons = []
+        for p_label, p_reduction in (("50 KB", "-98%"), ("100 KB", "-96%"), ("200 KB", "-92%"), ("500 KB", "-79%"), ("1 MB", "-58%")):
+            p_btn = QPushButton(f"{p_label}\n{p_reduction}")
+            p_btn.setStyleSheet(
+                "QPushButton { background-color: #1e2338; color: #e2e8f0; border: 1px solid #3b4268; border-radius: 6px; padding: 4px; font-size: 11px; font-weight: 700; }"
+                "QPushButton:hover { background-color: #064e3b; color: #34d399; border-color: #10b981; }"
+            )
+            p_btn.setEnabled(False)
+            p_btn.clicked.connect(lambda _, lbl=p_label, red=p_reduction: self._on_sim_petal_clicked(lbl, red))
+            self.sim_petals_row.addWidget(p_btn)
+            self._sim_buttons.append(p_btn)
+        sb_layout.addLayout(self.sim_petals_row)
+
+        self.sim_btn.clicked.connect(self._on_sim_drag_clicked)
+        layout.addWidget(sandbox_card)
+
         # Instant preset setup
         setup_card = QFrame()
         setup_card.setObjectName("Card")
@@ -109,7 +156,14 @@ class OnboardingView(QDialog):
             self.key_combo.setCurrentIndex(idx)
         setup_layout.addWidget(self.key_combo, 1, 1)
 
-        setup_layout.addWidget(QLabel("Default image target:"), 2, 0)
+        self.conflict_hint_lbl = QLabel()
+        self.conflict_hint_lbl.setObjectName("SubtitleLabel")
+        self.conflict_hint_lbl.setWordWrap(True)
+        self.key_combo.currentIndexChanged.connect(self._update_conflict_hint)
+        setup_layout.addWidget(self.conflict_hint_lbl, 2, 0, 1, 2)
+        self._update_conflict_hint()
+
+        setup_layout.addWidget(QLabel("Default image target:"), 3, 0)
         self.img_preset_combo = QComboBox()
         for label, _ in TARGET_PRESETS:
             self.img_preset_combo.addItem(label)
@@ -117,9 +171,9 @@ class OnboardingView(QDialog):
         img_idx = self.img_preset_combo.findText(img_preset)
         if img_idx >= 0:
             self.img_preset_combo.setCurrentIndex(img_idx)
-        setup_layout.addWidget(self.img_preset_combo, 2, 1)
+        setup_layout.addWidget(self.img_preset_combo, 3, 1)
 
-        setup_layout.addWidget(QLabel("Default PDF target:"), 3, 0)
+        setup_layout.addWidget(QLabel("Default PDF target:"), 4, 0)
         self.pdf_preset_combo = QComboBox()
         for label, _ in TARGET_PRESETS:
             self.pdf_preset_combo.addItem(label)
@@ -127,7 +181,7 @@ class OnboardingView(QDialog):
         pdf_idx = self.pdf_preset_combo.findText(pdf_preset)
         if pdf_idx >= 0:
             self.pdf_preset_combo.setCurrentIndex(pdf_idx)
-        setup_layout.addWidget(self.pdf_preset_combo, 3, 1)
+        setup_layout.addWidget(self.pdf_preset_combo, 4, 1)
 
         layout.addWidget(setup_card)
 
@@ -139,6 +193,40 @@ class OnboardingView(QDialog):
         self.start_btn.clicked.connect(self.accept)
         footer.addWidget(self.start_btn)
         layout.addLayout(footer)
+
+    def _on_sim_drag_clicked(self) -> None:
+        self.sim_status.setText("Petals active! Click a target size petal above:")
+        self.sim_status.setStyleSheet("color: #38bdf8; font-weight: 600; font-size: 12px;")
+        for btn in self._sim_buttons:
+            btn.setEnabled(True)
+
+    def _on_sim_petal_clicked(self, label: str, reduction: str) -> None:
+        self.sim_status.setText(f"Done! Sample 2.4 MB → {label} ({reduction} saved safely)")
+        self.sim_status.setStyleSheet("color: #34d399; font-weight: 700; font-size: 12px;")
+        for btn in self._sim_buttons:
+            btn.setEnabled(False)
+
+    def _update_conflict_hint(self) -> None:
+        key = str(self.key_combo.currentData())
+        if key == "ctrl":
+            self.conflict_hint_lbl.setText(
+                "💡 Tip: 'Ctrl' is used by desktop lasso selections and clipboard shortcuts; "
+                "SMOL uses a 300 ms dwell delay to avoid conflicts. If lasso conflicts occur, try Alt."
+            )
+        elif key == "alt":
+            self.conflict_hint_lbl.setText(
+                "💡 Tip: 'Alt' provides excellent isolation from desktop file manager selections on Linux and Windows."
+            )
+        elif key == "shift":
+            self.conflict_hint_lbl.setText(
+                "💡 Tip: 'Shift' is also used for range selections; hold firmly until the donut appears."
+            )
+        elif key == "super":
+            self.conflict_hint_lbl.setText(
+                "💡 Tip: 'Super' / Win key opens the start menu on a quick tap; hold down while dragging."
+            )
+        else:
+            self.conflict_hint_lbl.setText("💡 Custom trigger key configured.")
 
     def updated_config(self) -> Dict[str, Any]:
         """Return updated config reflecting quick-setup selections."""
