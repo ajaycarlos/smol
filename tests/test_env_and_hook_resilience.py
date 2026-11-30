@@ -284,6 +284,10 @@ class TestEnvAndHookResilience(unittest.TestCase):
         def _fake_execve(path, argv, env):
             exec_calls.append((path, argv, env))
 
+        def _fake_subprocess_call(args, env=None, **kwargs):
+            exec_calls.append((args[0], args, env))
+            return 0
+
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("_SMOL_VENV_REEXEC", None)
             os.environ.pop("SMOL_NO_VENV_REEXEC", None)
@@ -293,22 +297,33 @@ class TestEnvAndHookResilience(unittest.TestCase):
             ), patch(
                 "smol.utils.env_check._venv_has_modules",
                 return_value=True,
-            ), patch("smol.utils.env_check.os.execve", side_effect=_fake_execve):
+            ), patch(
+                "smol.utils.env_check.os.execve", side_effect=_fake_execve
+            ), patch(
+                "smol.utils.env_check.subprocess.call", side_effect=_fake_subprocess_call
+            ), patch(
+                "smol.utils.env_check.sys.exit", side_effect=lambda rc: None
+            ):
                 env_check.maybe_reexec_into_project_venv(["--debug"], repo_root=self.root)
 
-        if sys.platform != "win32":
-            self.assertEqual(len(exec_calls), 1)
-            called_path, called_argv, called_env = exec_calls[0]
-            self.assertEqual(called_path, str(fake_py))
-            self.assertEqual(called_argv, [str(fake_py), "-m", "smol.main", "--debug"])
-            self.assertEqual(called_env["_SMOL_VENV_REEXEC"], "1")
-            self.assertIn(str(self.root / "src"), called_env["PYTHONPATH"])
+        self.assertEqual(len(exec_calls), 1)
+        called_path, called_argv, called_env = exec_calls[0]
+        self.assertEqual(called_path, str(fake_py))
+        self.assertEqual(called_argv, [str(fake_py), "-m", "smol.main", "--debug"])
+        self.assertEqual(called_env["_SMOL_VENV_REEXEC"], "1")
+        self.assertIn(str(self.root / "src"), called_env["PYTHONPATH"])
 
         # Loop guard: must never re-exec when _SMOL_VENV_REEXEC=1
         exec_calls.clear()
         with patch.dict(os.environ, {"_SMOL_VENV_REEXEC": "1"}, clear=False), patch(
             "smol.utils.env_check.check_module_spec", return_value=False
-        ), patch("smol.utils.env_check.os.execve", side_effect=_fake_execve):
+        ), patch(
+            "smol.utils.env_check.os.execve", side_effect=_fake_execve
+        ), patch(
+            "smol.utils.env_check.subprocess.call", side_effect=_fake_subprocess_call
+        ), patch(
+            "smol.utils.env_check.sys.exit", side_effect=lambda rc: None
+        ):
             env_check.maybe_reexec_into_project_venv([], repo_root=self.root)
         self.assertEqual(exec_calls, [])
 
