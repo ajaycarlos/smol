@@ -40,15 +40,44 @@
 
 ## Download & Install
 
-Pre-built installers are available on the [**GitHub Releases**](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) page:
+Pre-built, ready-to-run release assets are published directly on **[GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest)**:
 
-| Platform | Installer | Notes |
-| --- | --- | --- |
-| **Linux (Debian/Ubuntu/Mint)** | [`smol_0.1.0_amd64.deb`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Double-click to install via Software Center / GDebi. |
-| **Linux (Any distro)** | [`smol-0.1.0-linux-x86_64.tar.gz`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Extract and run `./install.sh` for a user-local install (no `sudo`). |
-| **Linux (AppImage)** | [`SMOL-0.1.0-x86_64.AppImage`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | `chmod +x` and run — self-contained, no installation needed. |
-| **Windows (Installer)** | [`SMOL-0.1.0-Setup.exe`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Double-click to install. Supports Windows 7 SP1, 10, and 11. |
-| **Windows (Portable)** | [`SMOL-0.1.0-win64-portable.zip`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Extract and run `smol.exe` — no installation needed. |
+| Platform | Package | Type | How to Run |
+| --- | --- | --- | --- |
+| **Linux (Ubuntu / Mint / Debian)** | [`smol_0.1.0_amd64.deb`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Installer | Double-click to install via Software Center / GDebi |
+| **Linux (Any Distro)** | [`SMOL-0.1.0-x86_64.AppImage`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Portable AppImage | Mark executable (`chmod +x`) and double-click |
+| **Linux (User-Local)** | [`smol-0.1.0-linux-x86_64.tar.gz`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Tarball | Extract and run `./install.sh` (zero `sudo` required) |
+| **Windows (7 SP1 / 10 / 11)** | [`SMOL-0.1.0-Setup.exe`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Inno Setup Installer | Double-click to install (per-user, no admin prompt needed) |
+| **Windows (Portable)** | [`SMOL-0.1.0-win64-portable.zip`](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest) | Portable ZIP | Extract and launch `smol.exe` directly |
+
+### 🐧 Linux Installation & Running
+
+- **Debian, Ubuntu, or Linux Mint (`.deb`)**:
+  1. Download **`smol_0.1.0_amd64.deb`** from [GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest).
+  2. Double-click the file to open your system's Software Installer or GDebi, then click **Install**.
+  3. Launch **SMOL** from your application menu under **Accessories / Utilities**.
+  - **Clean Uninstall**: `sudo apt purge smol` or use the in-app uninstaller.
+- **Standalone AppImage (`.AppImage` — All Linux Distributions)**:
+  1. Download **`SMOL-0.1.0-x86_64.AppImage`**.
+  2. Right-click the file → **Properties** → **Permissions** → check **Allow executing file as program** (or run `chmod +x SMOL-0.1.0-x86_64.AppImage` in terminal).
+  3. Double-click the AppImage to launch SMOL immediately without altering system packages.
+  - **Clean Uninstall**: Simply delete the `.AppImage` file.
+- **User-Local Tarball (`.tar.gz` — Zero-Root Desktop Install)**:
+  1. Download and extract **`smol-0.1.0-linux-x86_64.tar.gz`**.
+  2. Open the extracted folder and run `./install.sh`. This places files in `~/.local/share/smol/` and registers desktop menu icons.
+  - **Clean Uninstall**: Run `./uninstall.sh` inside the extracted directory.
+
+### 🪟 Windows Installation & Running
+
+- **Guided Windows Setup (`.exe`)**:
+  1. Download **`SMOL-0.1.0-Setup.exe`** from [GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest).
+  2. Double-click the installer and follow the setup wizard. Installs cleanly to your user profile without administrator UAC prompts.
+  3. Launch **SMOL** from the Start Menu or Desktop shortcut.
+  - **Clean Uninstall**: Open **Settings → Apps → Installed apps** (Win 10/11) or **Control Panel → Programs and Features** (Win 7) and select **Uninstall**, or use the in-app uninstaller.
+- **Portable Windows Archive (`.zip`)**:
+  1. Download and extract **`SMOL-0.1.0-win64-portable.zip`**.
+  2. Double-click **`smol.exe`** inside the folder to run SMOL right away.
+  - **Clean Uninstall**: Delete the extracted folder.
 
 ---
 

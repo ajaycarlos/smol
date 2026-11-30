@@ -51,12 +51,12 @@ jobs:
 
       - name: Check Python syntax & 3.8 AST compatibility
         run: |
-          python -m compileall -q src tests
+          python -m compileall -q src tests build
           python - <<'PY'
           import ast
           from pathlib import Path
 
-          for root in ("src", "tests"):
+          for root in ("src", "tests", "build"):
               for path in sorted(Path(root).rglob("*.py")):
                   source = path.read_text(encoding="utf-8")
                   ast.parse(source, filename=str(path), feature_version=(3, 8))
@@ -94,11 +94,11 @@ jobs:
 
       - name: Check Python syntax & 3.8 AST compatibility
         run: |
-          python -m compileall -q src tests
+          python -m compileall -q src tests build
           python -c @"
           import ast
           from pathlib import Path
-          for root in ('src', 'tests'):
+          for root in ('src', 'tests', 'build'):
               for path in sorted(Path(root).rglob('*.py')):
                   source = path.read_text(encoding='utf-8')
                   ast.parse(source, filename=str(path), feature_version=(3, 8))

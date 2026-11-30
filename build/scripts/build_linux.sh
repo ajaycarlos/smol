@@ -50,6 +50,7 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     DEB_STAGE="$REPO_ROOT/build/.stage_deb"
     rm -rf "$DEB_STAGE"
     mkdir -p "$DEB_STAGE/DEBIAN"
+    chmod 755 "$DEB_STAGE/DEBIAN"
     mkdir -p "$DEB_STAGE/opt/smol"
     mkdir -p "$DEB_STAGE/usr/local/bin"
     mkdir -p "$DEB_STAGE/usr/share/applications"
@@ -81,6 +82,7 @@ Description: Hold. Drag. Drop. SMOL. — Local-first desktop file compressor
  A lightweight, 100% offline desktop file-compression utility built around
  a floating radial donut target for images, PDFs, Office docs, media, and ZIPs.
 EOF
+    chmod 644 "$DEB_STAGE/DEBIAN/control"
 
     cat > "$DEB_STAGE/DEBIAN/postinst" <<'EOF'
 #!/bin/sh

@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag (e.g. v0.1.0)'
+        required: false
+        default: 'v0.1.0'
 
 permissions:
   contents: write
@@ -31,6 +37,7 @@ jobs:
             file \
             ghostscript \
             ffmpeg \
+            xvfb \
             libgl1 \
             libegl1 \
             libxkbcommon-x11-0 \
@@ -54,7 +61,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           PYTHONPATH: src
         run: |
-          python -m unittest discover -s tests -v
+          xvfb-run -a python -m unittest discover -s tests -v
 
       - name: Build Linux packages (deb + tar.gz)
         run: |
@@ -103,6 +110,14 @@ jobs:
         run: |
           python -m PyInstaller build/pyinstaller_win.spec --noconfirm --clean
 
+      - name: Install Inno Setup
+        run: |
+          choco install innosetup --no-progress
+
+      - name: Compile Inno Setup installer
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" build\windows\smol_setup.iss
+
       - name: Create portable ZIP
         run: |
           Compress-Archive -Path "dist\smol\*" -DestinationPath "dist\SMOL-portable-win64.zip"
@@ -113,6 +128,7 @@ jobs:
           name: windows-installers
           path: |
             dist/SMOL-portable-win64.zip
+            dist/SMOL-*-Setup.exe
 
   publish-release:
     needs: [build-linux, build-windows]
@@ -133,9 +149,22 @@ jobs:
           name: windows-installers
           path: release-assets/
 
-      - name: Determine version from tag
+      - name: Determine version and tag
         id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          TAG_INPUT="${{ inputs.tag_name }}"
+          if [ -n "$TAG_INPUT" ]; then
+            TAG="$TAG_INPUT"
+          else
+            TAG="$GITHUB_REF_NAME"
+          fi
+          VER="${TAG#v}"
+          if [ "$VER" = "main" ] || [ -z "$VER" ]; then
+            VER="0.1.0"
+            TAG="v0.1.0"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Rename artifacts with version
         run: |
@@ -148,6 +177,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
           name: SMOL ${{ steps.version.outputs.version }}
           generate_release_notes: true
           files: |

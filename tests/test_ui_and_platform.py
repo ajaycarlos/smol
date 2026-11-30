@@ -12,6 +12,7 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw
 from PyQt5.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QPointF, QRectF, QTimer, Qt, QUrl
 from PyQt5.QtGui import (
+    QCursor,
     QDragEnterEvent,
     QDragLeaveEvent,
     QDragMoveEvent,
@@ -59,6 +60,11 @@ class _FakeButton:
 class TestUIAndPlatform(unittest.TestCase):
     def setUp(self) -> None:
         self.app = _get_qapp()
+        try:
+            from PyQt5.QtGui import QCursor
+            QCursor.setPos(QPoint(120, 100))
+        except Exception:
+            pass
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
 
@@ -809,7 +815,8 @@ class TestUIAndPlatform(unittest.TestCase):
         # Hold Ctrl + left-drag the donut itself to a new screen position
         local_center = QPoint(controller.donut.width() // 2, controller.donut.height() // 2)
         global_start = start_pos + local_center
-        global_end = global_start + QPoint(95, 70)
+        drag_delta = QPoint(-95, -70) if (start_pos.x() >= 250 or start_pos.y() >= 120) else QPoint(95, 70)
+        global_end = global_start + drag_delta
 
         press_ev = QMouseEvent(
             QEvent.MouseButtonPress,
@@ -1004,8 +1011,9 @@ class TestUIAndPlatform(unittest.TestCase):
         # Double-click + hold and drag on second click (without any trigger key held)
         local_center = QPoint(controller.donut.width() // 2, controller.donut.height() // 2)
         global_start = start_pos + local_center
-        global_mid = global_start + QPoint(50, 35)
-        global_end = global_start + QPoint(110, 80)
+        drag_delta = QPoint(-110, -80) if (start_pos.x() >= 250 or start_pos.y() >= 120) else QPoint(110, 80)
+        global_mid = global_start + QPoint(drag_delta.x() // 2, drag_delta.y() // 2)
+        global_end = global_start + drag_delta
 
         dbl_ev = QMouseEvent(
             QEvent.MouseButtonDblClick,
@@ -1107,7 +1115,8 @@ class TestUIAndPlatform(unittest.TestCase):
         local_center = QPoint(controller.donut.width() // 2, controller.donut.height() // 2)
         global_start = start_pos + local_center
         global_second_click = global_start + QPoint(4, 3)
-        global_drag = global_second_click + QPoint(95, 70)
+        drag_delta = QPoint(-95, -70) if (start_pos.x() >= 250 or start_pos.y() >= 120) else QPoint(95, 70)
+        global_drag = global_second_click + drag_delta
 
         # First click (press + release): must NOT start repositioning
         controller.donut.mousePressEvent(
@@ -1270,7 +1279,8 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertTrue(controller.donut.is_repositioning)
 
         # Even without mouseMoveEvent, 60fps _on_tick tracks pointer movement smoothly
-        cursor_state["pos"] = (global_start.x() + 120, global_start.y() + 85)
+        tick_delta = (-120, -85) if (start_pos.x() >= 250 or start_pos.y() >= 120) else (120, 85)
+        cursor_state["pos"] = (global_start.x() + tick_delta[0], global_start.y() + tick_delta[1])
         controller.donut._on_tick()
         placed = controller.donut.placed_position
         self.assertIsNotNone(placed)
@@ -1743,7 +1753,8 @@ class TestUIAndPlatform(unittest.TestCase):
         # Must start repositioning immediately on 2nd click without requiring a 3rd click
         self.assertTrue(donut.is_repositioning)
 
-        global_end = global_c2 + QPoint(90, 60)
+        drag_delta = QPoint(-90, -60) if (start_pos.x() >= 250 or start_pos.y() >= 120) else QPoint(90, 60)
+        global_end = global_c2 + drag_delta
         donut.mouseMoveEvent(
             QMouseEvent(QEvent.MouseMove, second_local, global_end, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
         )
@@ -1938,7 +1949,8 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertFalse(donut.is_repositioning)
 
         # Drag further past wings (> full_wing_r + handoff pad) on same drag gesture
-        past_offset = QPoint(int(round(full_wing_r + 55.0)), 40)
+        handoff_dir = -1 if (start_pos2.x() >= 250 or start_pos2.y() >= 120) else 1
+        past_offset = QPoint(int(round(handoff_dir * (full_wing_r + 55.0))), handoff_dir * 40)
         donut.mouseMoveEvent(
             QMouseEvent(QEvent.MouseMove, core_pt2 + past_offset, global_core2 + past_offset, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
         )
@@ -1946,7 +1958,7 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertTrue(donut.is_repositioning)
 
         # Continue dragging and release to place
-        final_offset = past_offset + QPoint(65, 50)
+        final_offset = past_offset + QPoint(handoff_dir * 65, handoff_dir * 50)
         donut.mouseMoveEvent(
             QMouseEvent(QEvent.MouseMove, core_pt2 + final_offset, global_core2 + final_offset, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
         )
