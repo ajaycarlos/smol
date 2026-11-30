@@ -44,6 +44,7 @@ class UninstallPlan:
     shortcut_files: List[Path] = field(default_factory=list)
     user_bundle_dirs: List[Path] = field(default_factory=list)
     windows_run_key_present: bool = False
+    windows_context_menu_present: bool = False
     manual_notes: List[str] = field(default_factory=list)
 
 
@@ -149,6 +150,129 @@ def _remove_windows_run_entry() -> bool:
         return False
 
 
+def _has_windows_context_menu_entry() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg  # type: ignore
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Classes\*\shell\SMOL",
+            0,
+            winreg.KEY_READ,
+        ):
+            return True
+    except OSError:
+        return False
+    except Exception:
+        return False
+
+
+def _delete_reg_key_tree(root_key: int, subkey_path: str) -> bool:
+    """Recursively delete a Windows registry key and all subkeys."""
+    try:
+        import winreg  # type: ignore
+
+        with winreg.OpenKey(root_key, subkey_path, 0, winreg.KEY_ALL_ACCESS) as key:
+            while True:
+                try:
+                    child = winreg.EnumKey(key, 0)
+                    _delete_reg_key_tree(root_key, f"{subkey_path}\\{child}")
+                except OSError:
+                    break
+        winreg.DeleteKey(root_key, subkey_path)
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    except Exception:
+        return False
+
+
+def _remove_windows_context_menu_entry() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg  # type: ignore
+
+        return _delete_reg_key_tree(winreg.HKEY_CURRENT_USER, r"Software\Classes\*\shell\SMOL")
+    except Exception:
+        return False
+
+
+def update_linux_desktop_caches(data_home: Optional[Path] = None) -> None:
+    """Refresh XDG desktop menu and icon databases so uninstalled apps vanish immediately."""
+    if not sys.platform.startswith("linux"):
+        return
+    home = Path.home()
+    apps_dir = str(data_home / "applications") if data_home is not None else str(
+        Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share")) / "applications"
+    )
+    icons_dir = str(data_home / "icons" / "hicolor") if data_home is not None else str(
+        Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share")) / "icons" / "hicolor"
+    )
+
+    try:
+        subprocess.run(
+            ["update-desktop-database", apps_dir],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except Exception:
+        pass
+
+    try:
+        subprocess.run(
+            ["gtk-update-icon-cache", "-f", "-t", icons_dir],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except Exception:
+        pass
+
+    # KDE Sycoca refresh if available
+    for sycoca_bin in ("kbuildsycoca6", "kbuildsycoca5"):
+        try:
+            subprocess.run(
+                [sycoca_bin, "--noincremental"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            break
+        except Exception:
+            pass
+
+
+def mask_linux_system_desktop_entry(data_home: Optional[Path] = None) -> bool:
+    """Mask system-wide desktop entry for current user per XDG spec if root uninstall isn't possible."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        home = Path.home()
+        user_apps = (data_home / "applications") if data_home is not None else (
+            Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share")) / "applications"
+        )
+        user_apps.mkdir(parents=True, exist_ok=True)
+        masked_desktop = user_apps / "smol.desktop"
+        masked_desktop.write_text(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=SMOL\n"
+            "NoDisplay=true\n"
+            "Hidden=true\n",
+            encoding="utf-8",
+        )
+        return True
+    except Exception as exc:
+        logger.warning("Could not mask system desktop entry: %s", exc)
+        return False
+
+
 def collect_uninstall_targets(
     *,
     context: Optional[InstallContext] = None,
@@ -192,37 +316,102 @@ def collect_uninstall_targets(
                 plan.shortcut_files.append(candidate)
 
         plan.windows_run_key_present = _has_windows_run_entry()
+        plan.windows_context_menu_present = _has_windows_context_menu_entry()
         if ctx.is_frozen and ctx.install_dir is not None:
             plan.user_bundle_dirs.append(ctx.install_dir)
     else:
         xdg_config = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
         xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share"))
 
-        autostart_desktop = xdg_config / "autostart" / "smol.desktop"
-        if autostart_desktop.exists():
+        # Autostart entries
+        autostart_dir = xdg_config / "autostart"
+        if autostart_dir.is_dir():
+            try:
+                for p in autostart_dir.iterdir():
+                    if p.is_file() and ("smol" in p.name.lower()):
+                        plan.autostart_files.append(p)
+            except OSError:
+                pass
+        autostart_desktop = autostart_dir / "smol.desktop"
+        if autostart_desktop.exists() and autostart_desktop not in plan.autostart_files:
             plan.autostart_files.append(autostart_desktop)
 
+        # Applications menu (.desktop files) & shortcuts
         shortcut_candidates: List[Path] = [
             xdg_data / "applications" / "smol.desktop",
+            xdg_data / "applications" / "smol-actions.desktop",
+            xdg_data / "applications" / "smol-compress.desktop",
             home / ".local" / "bin" / "smol",
             home / "Desktop" / "smol.desktop",
+            home / "Desktop" / "SMOL.desktop",
+            xdg_data / "kio" / "servicemenus" / "smol-compress.desktop",
+            xdg_data / "kservices5" / "ServiceMenus" / "smol-compress.desktop",
+            xdg_data / "kservices6" / "ServiceMenus" / "smol-compress.desktop",
+            xdg_data / "nautilus" / "scripts" / "Compress with SMOL",
+            xdg_data / "nautilus" / "scripts" / "Compress to Smallest (SMOL)",
+            xdg_data / "metainfo" / "smol.appdata.xml",
+            xdg_data / "metainfo" / "smol.metainfo.xml",
             xdg_data / "icons" / "hicolor" / "scalable" / "apps" / "smol.svg",
         ]
+
+        app_dir = xdg_data / "applications"
+        if app_dir.is_dir():
+            try:
+                for p in app_dir.iterdir():
+                    if p.is_file() and "smol" in p.name.lower() and p.name.endswith(".desktop"):
+                        if p not in shortcut_candidates:
+                            shortcut_candidates.append(p)
+            except OSError:
+                pass
+
+        metainfo_dir = xdg_data / "metainfo"
+        if metainfo_dir.is_dir():
+            try:
+                for p in metainfo_dir.iterdir():
+                    if p.is_file() and "smol" in p.name.lower():
+                        if p not in shortcut_candidates:
+                            shortcut_candidates.append(p)
+            except OSError:
+                pass
+
         for sz in (16, 24, 32, 48, 64, 128, 256, 512):
             shortcut_candidates.append(
                 xdg_data / "icons" / "hicolor" / f"{sz}x{sz}" / "apps" / "smol.png"
             )
+            shortcut_candidates.append(
+                xdg_data / "icons" / f"{sz}x{sz}" / "apps" / "smol.png"
+            )
+
+        appimage_path = os.environ.get("APPIMAGE")
+        if appimage_path:
+            p_ai = Path(appimage_path)
+            try:
+                if p_ai.is_file() and str(p_ai.resolve()).startswith(str(home.resolve())):
+                    if p_ai not in shortcut_candidates:
+                        shortcut_candidates.append(p_ai)
+            except OSError:
+                pass
+
         for candidate in shortcut_candidates:
             if candidate.exists() or candidate.is_symlink():
-                plan.shortcut_files.append(candidate)
+                if candidate not in plan.shortcut_files:
+                    plan.shortcut_files.append(candidate)
 
         local_bundle = xdg_data / "smol"
-        if local_bundle.exists():
+        if local_bundle.exists() and local_bundle not in plan.user_bundle_dirs:
             plan.user_bundle_dirs.append(local_bundle)
+        if ctx.is_frozen and ctx.install_dir is not None:
+            try:
+                if str(ctx.install_dir.resolve()).startswith(str(home.resolve())):
+                    if ctx.install_dir not in plan.user_bundle_dirs:
+                        plan.user_bundle_dirs.append(ctx.install_dir)
+            except OSError:
+                if ctx.install_dir not in plan.user_bundle_dirs:
+                    plan.user_bundle_dirs.append(ctx.install_dir)
 
         if ctx.is_system_deb:
             plan.manual_notes.append(
-                "System package detected (/opt/smol). Remove system files with: sudo apt purge smol"
+                "System package detected (/opt/smol). Desktop entry masked; purge system files with: sudo apt purge smol"
             )
 
     if ctx.is_source_checkout:
@@ -276,10 +465,11 @@ def _schedule_deferred_cleanup(plan: UninstallPlan) -> Optional[str]:
         return f"Scheduled deferred folder removal: {install_str}"
 
     if ctx.platform.startswith("linux") and not ctx.is_system_deb:
-        if os.access(str(ctx.install_dir.parent), os.W_OK):
+        if ctx.install_dir.exists() and os.access(str(ctx.install_dir.parent), os.W_OK):
             install_str = str(ctx.install_dir)
+            # Remove immediately without sleep to avoid being reaped by systemd cgroup termination
             subprocess.Popen(
-                ["sh", "-c", 'sleep 1; rm -rf -- "$1"', "smol-uninstall", install_str],
+                ["sh", "-c", 'rm -rf -- "$1"', "smol-uninstall", install_str],
                 start_new_session=True,
                 close_fds=True,
             )
@@ -326,10 +516,26 @@ def perform_uninstall(
                 r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\SMOL"
             )
 
+    if remove_registry and plan.windows_context_menu_present:
+        if _remove_windows_context_menu_entry():
+            result.removed_registry_entries.append(
+                r"HKCU\Software\Classes\*\shell\SMOL"
+            )
+
     for bundle_dir in plan.user_bundle_dirs:
-        if plan.context.is_frozen and plan.context.install_dir == bundle_dir:
-            continue
-        _remove_path_safe(bundle_dir, result.removed_paths, result.errors)
+        # On Linux, open executables and files can be unlinked immediately in-process
+        if plan.context.platform.startswith("linux"):
+            _remove_path_safe(bundle_dir, result.removed_paths, result.errors)
+        else:
+            if plan.context.is_frozen and plan.context.install_dir == bundle_dir:
+                continue
+            _remove_path_safe(bundle_dir, result.removed_paths, result.errors)
+
+    if plan.context.platform.startswith("linux"):
+        xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+        if plan.context.is_system_deb:
+            mask_linux_system_desktop_entry(xdg_data)
+        update_linux_desktop_caches(xdg_data)
 
     if launch_deferred_cleanup and plan.context.is_frozen:
         try:

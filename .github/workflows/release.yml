@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (e.g. v0.1.0)'
+        description: 'Release tag (e.g. v1.5.0)'
         required: false
-        default: 'v0.1.0'
+        default: 'v1.5.0'
 
 permissions:
   contents: write
@@ -166,8 +166,8 @@ jobs:
           fi
           VER="${TAG#v}"
           if [ "$VER" = "main" ] || [ -z "$VER" ]; then
-            VER="0.1.0"
-            TAG="v0.1.0"
+            VER="1.5.0"
+            TAG="v1.5.0"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
@@ -185,7 +185,7 @@ jobs:
         with:
           tag_name: ${{ steps.version.outputs.tag_name }}
           name: SMOL ${{ steps.version.outputs.version }}
-          make_latest: ${{ steps.version.outputs.version == '1.0.0' && 'true' || 'legacy' }}
+          make_latest: true
           generate_release_notes: true
           files: |
             release-assets/*

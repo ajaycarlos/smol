@@ -216,9 +216,10 @@ class AppController(QObject):
         self.main_window.update_config_summary(self.config)
 
         if show_window:
-            self.main_window.show()
             if not self.config.get("first_run_completed", False):
-                QTimer.singleShot(150, self.open_onboarding)
+                QTimer.singleShot(50, self.open_onboarding)
+            else:
+                self.main_window.show()
 
     def _initialize_key_listener(self) -> bool:
         """Stop any previous hook state, start global hooks if supported, and sync UI status."""
@@ -299,6 +300,7 @@ class AppController(QObject):
 
         plan = collect_uninstall_targets(config_file=self.config_store.path)
         self.main_window.set_hide_on_close(False)
+        self.main_window.hide()
         self.stop()
 
         result = perform_uninstall(
@@ -308,7 +310,12 @@ class AppController(QObject):
             launch_deferred_cleanup=True,
         )
 
-        if result.errors or result.manual_notes:
+        is_windows_inno = (
+            plan.context.platform == "win32"
+            and plan.context.inno_uninstaller is not None
+            and plan.context.inno_uninstaller.is_file()
+        )
+        if not is_windows_inno and (result.errors or result.manual_notes):
             lines = []
             if result.removed_paths:
                 lines.append(f"Removed {len(result.removed_paths)} item(s).")
@@ -319,7 +326,7 @@ class AppController(QObject):
             if result.errors:
                 lines.extend(result.errors)
             QMessageBox.information(
-                self.main_window,
+                None,
                 "SMOL Uninstall",
                 "\n".join(lines),
             )
@@ -515,12 +522,13 @@ class AppController(QObject):
         self.main_window.update_config_summary(self.config)
 
     def open_onboarding(self) -> None:
-        """Display the concise 4-step welcome guide."""
+        """Display the guided Get Started experience and interactive tutorial."""
         if self._active_onboarding is not None:
             self._active_onboarding.raise_()
             self._active_onboarding.activateWindow()
             return
-        dialog = OnboardingView(self.config, parent=self.main_window)
+        parent = self.main_window if self.main_window.isVisible() else None
+        dialog = OnboardingView(self.config, parent=parent)
         self._active_onboarding = dialog
         try:
             if dialog.exec_() == OnboardingView.Accepted:
@@ -531,6 +539,10 @@ class AppController(QObject):
                 self._apply_updated_config(cfg)
         finally:
             self._active_onboarding = None
+            if not self.main_window.isVisible():
+                self.main_window.show()
+                self.main_window.raise_()
+                self.main_window.activateWindow()
 
     def open_preferences(self) -> None:
         """Display the preferences dialog and persist updated settings."""

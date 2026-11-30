@@ -3,7 +3,7 @@
 ; Compile via: ISCC.exe build\windows\smol_setup.iss
 
 #define MyAppName "SMOL"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.5.0"
 #define MyAppPublisher "SMOL"
 #define MyAppURL "https://github.com/ajaycarlos/smol-DnD-file-compressor"
 #define MyAppExeName "smol.exe"
@@ -53,6 +53,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SMOL"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Classes\*\shell\SMOL"; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
@@ -63,4 +64,15 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall"; Flags: runhidden w
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{userappdata}\SMOL"
+Type: filesandordirs; Name: "{localappdata}\SMOL"
 Type: filesandordirs; Name: "{app}"
+
+[Code]
+function InitializeUninstall(): Boolean;
+var
+  ErrorCode: Integer;
+begin
+  // Terminate any running SMOL instances cleanly so files and locks are released before uninstall
+  Exec('taskkill.exe', '/f /im smol.exe', '', SW_HIDE, ewWaitUntilTerminated, ErrorCode);
+  Result := True;
+end;

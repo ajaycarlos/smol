@@ -41,8 +41,9 @@ python -m pip install -r $ReqFile
 Write-Host "Running PyInstaller..."
 python -m PyInstaller (Join-Path $RepoRoot "build\pyinstaller_win.spec") --noconfirm --clean
 
+$AppVersion = python -c "import re; print(re.search(r'__version__\s*=\s*[\"\'\']([^\"\'\']+)[\"\'\']', open('src/smol/__init__.py').read()).group(1))"
 $DistAppDir = Join-Path $RepoRoot "dist\smol"
-$PortableZip = Join-Path $RepoRoot "dist\SMOL-0.1.0-win64-portable.zip"
+$PortableZip = Join-Path $RepoRoot "dist\SMOL-$AppVersion-win64-portable.zip"
 if (Test-Path $PortableZip) {
     Remove-Item $PortableZip -Force
 }
@@ -60,9 +61,9 @@ if (-not $SkipInstaller) {
         $Iscc = $IsccCandidates[0]
         Write-Host "Compiling Windows installer with $Iscc..."
         & $Iscc (Join-Path $RepoRoot "build\windows\smol_setup.iss")
-        Write-Host "Windows installer created in dist\SMOL-0.1.0-Setup.exe"
+        Write-Host "Windows installer created in dist\SMOL-$AppVersion-Setup.exe"
     } else {
-        Write-Warning "Inno Setup (ISCC.exe) not found. Install Inno Setup 6.2.2 (Win7-compatible) to build SMOL-0.1.0-Setup.exe."
+        Write-Warning "Inno Setup (ISCC.exe) not found. Install Inno Setup 6.2.2 (Win7-compatible) to build SMOL-$AppVersion-Setup.exe."
     }
 }
 

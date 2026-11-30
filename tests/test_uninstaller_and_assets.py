@@ -149,7 +149,11 @@ class TestUninstallerAndAssets(unittest.TestCase):
 
             with patch("smol.utils.uninstaller._has_windows_run_entry", return_value=True), patch(
                 "smol.utils.uninstaller._remove_windows_run_entry", return_value=True
-            ) as rm_reg:
+            ) as rm_reg, patch(
+                "smol.utils.uninstaller._has_windows_context_menu_entry", return_value=True
+            ), patch(
+                "smol.utils.uninstaller._remove_windows_context_menu_entry", return_value=True
+            ) as rm_ctx_menu:
                 plan = collect_uninstall_targets(
                     context=ctx,
                     config_file=cfg_file,
@@ -158,6 +162,7 @@ class TestUninstallerAndAssets(unittest.TestCase):
                     user_profile_dir=home,
                 )
                 self.assertTrue(plan.windows_run_key_present)
+                self.assertTrue(plan.windows_context_menu_present)
                 result = perform_uninstall(
                     plan,
                     remove_config=True,
@@ -166,10 +171,77 @@ class TestUninstallerAndAssets(unittest.TestCase):
                 )
 
             rm_reg.assert_called_once()
+            rm_ctx_menu.assert_called_once()
             self.assertFalse(cfg_dir.exists())
             self.assertFalse(lnk.exists())
             self.assertFalse(desktop_lnk.exists())
-            self.assertEqual(len(result.removed_registry_entries), 1)
+            self.assertEqual(len(result.removed_registry_entries), 2)
+
+    def test_linux_uninstall_comprehensive_shortcuts_and_system_deb_masking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            xdg_data = home / ".local" / "share"
+            xdg_config = home / ".config"
+            cfg_dir = xdg_config / "smol"
+            cfg_dir.mkdir(parents=True)
+            cfg_file = cfg_dir / "config.json"
+            cfg_file.write_text("{}", encoding="utf-8")
+
+            # KDE Dolphin servicemenu
+            kde_menu = xdg_data / "kio" / "servicemenus" / "smol-compress.desktop"
+            kde_menu.parent.mkdir(parents=True)
+            kde_menu.write_text("[Desktop Entry]\n", encoding="utf-8")
+
+            # Nautilus script
+            nautilus_script = xdg_data / "nautilus" / "scripts" / "Compress with SMOL"
+            nautilus_script.parent.mkdir(parents=True)
+            nautilus_script.write_text("#!/bin/sh\n", encoding="utf-8")
+
+            # AppImage integration desktop entry
+            appimage_desktop = xdg_data / "applications" / "appimagekit_12345-smol.desktop"
+            appimage_desktop.parent.mkdir(parents=True)
+            appimage_desktop.write_text("[Desktop Entry]\n", encoding="utf-8")
+
+            # Metainfo file
+            metainfo_xml = xdg_data / "metainfo" / "smol.appdata.xml"
+            metainfo_xml.parent.mkdir(parents=True)
+            metainfo_xml.write_text("<component></component>", encoding="utf-8")
+
+            # System deb context
+            ctx = InstallContext(
+                platform="linux",
+                is_frozen=False,
+                is_source_checkout=False,
+                install_dir=Path("/opt/smol"),
+                inno_uninstaller=None,
+                is_system_deb=True,
+            )
+
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg_config), "XDG_DATA_HOME": str(xdg_data)}), patch(
+                "smol.utils.uninstaller.update_linux_desktop_caches"
+            ) as mock_caches:
+                plan = collect_uninstall_targets(context=ctx, config_file=cfg_file, home_dir=home)
+                self.assertIn(kde_menu, plan.shortcut_files)
+                self.assertIn(nautilus_script, plan.shortcut_files)
+                self.assertIn(appimage_desktop, plan.shortcut_files)
+                self.assertIn(metainfo_xml, plan.shortcut_files)
+
+                result = perform_uninstall(plan, remove_config=True, remove_registry=False, launch_deferred_cleanup=False)
+
+                mock_caches.assert_called_once()
+                # Verify KDE, Nautilus, AppImage, and metainfo files were cleanly unlinked
+                self.assertFalse(kde_menu.exists())
+                self.assertFalse(nautilus_script.exists())
+                self.assertFalse(appimage_desktop.exists())
+                self.assertFalse(metainfo_xml.exists())
+
+                # Verify system deb masking desktop entry was generated
+                masked_entry = xdg_data / "applications" / "smol.desktop"
+                self.assertTrue(masked_entry.is_file())
+                masked_content = masked_entry.read_text(encoding="utf-8")
+                self.assertIn("NoDisplay=true", masked_content)
+                self.assertIn("Hidden=true", masked_content)
 
     def test_detect_install_context_recognizes_source_checkout(self) -> None:
         ctx = detect_install_context(is_frozen=False)
