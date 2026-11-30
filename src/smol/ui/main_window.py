@@ -170,6 +170,8 @@ class MainWindow(QMainWindow):
     minimized_to_tray = pyqtSignal()
     quit_requested = pyqtSignal()
     uninstall_requested = pyqtSignal(bool)
+    clipboard_compress_requested = pyqtSignal()
+    undo_requested = pyqtSignal()
 
     _NAV_META: List[Tuple[str, str]] = [
         ("Overview", "Hold Ctrl + Drag file → Drop into donut"),
@@ -228,6 +230,12 @@ class MainWindow(QMainWindow):
         content_layout.addWidget(self.stack, 1)
 
         shell.addWidget(content_wrap, 1)
+
+        self._clip_shortcut = QShortcut(QKeySequence("Ctrl+Shift+V"), self)
+        self._clip_shortcut.activated.connect(self.clipboard_compress_requested.emit)
+        self._undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self._undo_shortcut.activated.connect(self.undo_requested.emit)
+
         self._select_nav_index(0)
 
     def _build_sidebar(self) -> QFrame:
@@ -330,6 +338,11 @@ class MainWindow(QMainWindow):
         )
         self.donut_btn.clicked.connect(self.summon_donut_requested.emit)
         header.addWidget(self.donut_btn)
+
+        self.clip_btn = QPushButton("Clipboard 📋")
+        self.clip_btn.setToolTip("Compress image currently on clipboard (Ctrl+Shift+V)")
+        self.clip_btn.clicked.connect(self.clipboard_compress_requested.emit)
+        header.addWidget(self.clip_btn)
 
         self.prefs_btn = QPushButton("Preferences")
         self.prefs_btn.setObjectName("PrimaryButton")
@@ -557,6 +570,31 @@ class MainWindow(QMainWindow):
         preset_combo.addItem("Custom")
         form.addRow("Target preset:", preset_combo)
 
+        plat_combo = QComboBox()
+        plat_combo.addItem("Platform Quick Limits…", None)
+        from smol.config.defaults import PLATFORM_QUICK_LIMITS
+        for p_id, p_label, p_bytes in PLATFORM_QUICK_LIMITS:
+            plat_combo.addItem(p_label, (p_label, p_bytes))
+
+        def _on_plat_changed():
+            data = plat_combo.currentData()
+            if not data:
+                return
+            _, p_bytes = data
+            mode_combo.setCurrentIndex(0)
+            custom_idx = preset_combo.findText("Custom")
+            if custom_idx >= 0:
+                preset_combo.setCurrentIndex(custom_idx)
+            if p_bytes >= 1000 * 1000:
+                custom_unit.setCurrentText("MB")
+                custom_spin.setValue(round(p_bytes / 1000000.0, 1))
+            else:
+                custom_unit.setCurrentText("KB")
+                custom_spin.setValue(round(p_bytes / 1000.0, 1))
+
+        plat_combo.currentIndexChanged.connect(_on_plat_changed)
+        form.addRow("Quick ceiling:", plat_combo)
+
         custom_row = QHBoxLayout()
         custom_spin = QDoubleSpinBox()
         custom_spin.setRange(1.0, 100000.0)
@@ -744,6 +782,36 @@ class MainWindow(QMainWindow):
             self.trigger_combo.addItem(format_trigger_key_label(key), key)
         form.addRow("Trigger key:", self.trigger_combo)
 
+        self.trigger_conflict_hint = QLabel()
+        self.trigger_conflict_hint.setObjectName("SubtitleLabel")
+        self.trigger_conflict_hint.setWordWrap(True)
+        form.addRow("Conflict hint:", self.trigger_conflict_hint)
+
+        def _update_trig_hint():
+            key = str(self.trigger_combo.currentData())
+            if key == "ctrl":
+                self.trigger_conflict_hint.setText(
+                    "💡 Tip: 'Ctrl' is used for lasso select and Ctrl+C/V. "
+                    "SMOL uses a 300 ms dwell delay to avoid conflicts. If lasso conflicts occur, try Alt or 350ms."
+                )
+            elif key == "alt":
+                self.trigger_conflict_hint.setText(
+                    "💡 Tip: 'Alt' provides excellent isolation from desktop file manager selections on Linux and Windows."
+                )
+            elif key == "shift":
+                self.trigger_conflict_hint.setText(
+                    "💡 Tip: 'Shift' is also used for range selections; hold firmly until the donut appears."
+                )
+            elif key == "super":
+                self.trigger_conflict_hint.setText(
+                    "💡 Tip: 'Super' / Win key opens the start menu on a quick tap; hold down while dragging."
+                )
+            else:
+                self.trigger_conflict_hint.setText("💡 Custom trigger key configured.")
+
+        self.trigger_combo.currentIndexChanged.connect(_update_trig_hint)
+        _update_trig_hint()
+
         self.dwell_spin = QSpinBox()
         self.dwell_spin.setRange(100, 2000)
         self.dwell_spin.setSingleStep(50)
@@ -853,6 +921,10 @@ class MainWindow(QMainWindow):
         eng_hdr = QLabel("LOCAL COMPRESSION ENGINES")
         eng_hdr.setObjectName("SectionHeading")
         eng_layout.addWidget(eng_hdr)
+
+        from smol.ui.engine_health import EngineHealthWidget
+        self.about_engine_health = EngineHealthWidget()
+        eng_layout.addWidget(self.about_engine_health)
 
         gs_path, gs_ver = get_ghostscript_info()
         ff_path, ff_ver = get_ffmpeg_info()

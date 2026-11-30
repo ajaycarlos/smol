@@ -130,6 +130,7 @@ class AppController(QObject):
             trigger_key_pressed_provider=self._is_trigger_key_pressed,
             size_scale=float(self.config.get("donut_scale", DEFAULT_DONUT_SCALE)),
         )
+        self.donut.set_enable_sounds(bool(self.config.get("enable_sounds", True)))
         saved_pos = self.config.get("donut_position")
         saved_offset = self.config.get("donut_core_offset")
         core_offset = (
@@ -147,7 +148,17 @@ class AppController(QObject):
         self.main_window = MainWindow()
         self.tray_icon: Optional[QSystemTrayIcon] = None
         self._tray_donut_action: Optional[QAction] = None
+        self._recent_menu: Optional[QMenu] = None
+        self._recent_jobs: Deque[CompressionJob] = deque(maxlen=8)
         self._tray_hide_notified = False
+
+        from smol.utils.folder_watcher import DropzoneFolderWatcher
+        self.folder_watcher = DropzoneFolderWatcher(
+            on_files_detected=self.enqueue_files,
+            output_suffix=str(self.config.get("output_suffix", "_smol")),
+            parent=self,
+        )
+        self._sync_folder_watcher()
         self._stopping = False
         self._active_onboarding: Optional[OnboardingView] = None
         self._active_preferences: Optional[PreferencesView] = None
@@ -181,6 +192,8 @@ class AppController(QObject):
         self.main_window.minimized_to_tray.connect(self._on_main_window_minimized_to_tray)
         self.main_window.quit_requested.connect(self.quit_application)
         self.main_window.uninstall_requested.connect(self.uninstall_application)
+        self.main_window.clipboard_compress_requested.connect(lambda: self.compress_clipboard_image())
+        self.main_window.undo_requested.connect(self.undo_last_replacement)
         self.main_window.queue_view.cancel_requested.connect(self.cancel_active_batch)
 
         self.app.aboutToQuit.connect(self.stop)
@@ -254,6 +267,8 @@ class AppController(QObject):
         self._hover_release_grace.stop()
         self._pending_batches.clear()
         self.key_listener.stop()
+        if hasattr(self, "folder_watcher"):
+            self.folder_watcher.stop_watching()
         self.donut.hide_overlay()
 
         if self._worker is not None:
@@ -344,6 +359,14 @@ class AppController(QObject):
         menu.addAction(donut_act)
         self._tray_donut_action = donut_act
 
+        clip_act = QAction("Compress Clipboard Image", menu)
+        clip_act.triggered.connect(lambda: self.compress_clipboard_image())
+        menu.addAction(clip_act)
+
+        self._recent_menu = QMenu("Recent Smols", menu)
+        menu.addMenu(self._recent_menu)
+        self._update_tray_recent_menu()
+
         prefs_act = QAction("Preferences…", menu)
         prefs_act.triggered.connect(self.open_preferences)
         menu.addAction(prefs_act)
@@ -361,6 +384,45 @@ class AppController(QObject):
         tray.activated.connect(self._on_tray_activated)
         tray.show()
         self.tray_icon = tray
+
+    def _update_tray_recent_menu(self) -> None:
+        if self._recent_menu is None:
+            return
+        self._recent_menu.clear()
+        if not self._recent_jobs:
+            empty_act = QAction("No recent files", self._recent_menu)
+            empty_act.setEnabled(False)
+            self._recent_menu.addAction(empty_act)
+            return
+
+        from smol.utils.file_ops import open_file_default, reveal_in_file_manager
+        for job in list(self._recent_jobs):
+            target = (
+                job.output_path
+                if (job.output_path and job.output_path.exists())
+                else job.source_path
+            )
+            _, _, pct_badge = format_reduction(job.original_size, job.compressed_size)
+            item_menu = QMenu(
+                f"{job.source_path.name} ({format_bytes(job.compressed_size)}, {pct_badge})",
+                self._recent_menu,
+            )
+
+            open_act = QAction("Open File", item_menu)
+            open_act.triggered.connect(lambda _, p=target: open_file_default(p))
+            item_menu.addAction(open_act)
+
+            reveal_act = QAction("Reveal in Folder", item_menu)
+            reveal_act.triggered.connect(lambda _, p=target: reveal_in_file_manager(p))
+            item_menu.addAction(reveal_act)
+
+            copy_path_act = QAction("Copy Path", item_menu)
+            copy_path_act.triggered.connect(
+                lambda _, p=target: self.app.clipboard().setText(str(p))
+            )
+            item_menu.addAction(copy_path_act)
+
+            self._recent_menu.addMenu(item_menu)
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
@@ -527,9 +589,73 @@ class AppController(QObject):
         self.key_listener.set_dwell_ms(int(self.config.get("dwell_ms", DEFAULT_DWELL_MS)))
         self.donut.set_trigger_key(str(self.config.get("trigger_key", "ctrl")))
         self.donut.set_size_scale(float(self.config.get("donut_scale", DEFAULT_DONUT_SCALE)))
+        self.donut.set_enable_sounds(bool(self.config.get("enable_sounds", True)))
         self._sync_donut_custom_target()
+        self._sync_folder_watcher()
         self._apply_theme()
         self.main_window.update_config_summary(self.config)
+
+    def _sync_folder_watcher(self) -> None:
+        if not hasattr(self, "folder_watcher"):
+            return
+        enabled = bool(self.config.get("watch_folder_enabled", False))
+        folder_str = str(self.config.get("watch_folder_path", "") or "").strip()
+        if enabled and folder_str:
+            p = Path(folder_str)
+            if p.exists() and p.is_dir():
+                self.folder_watcher.start_watching(p)
+                return
+        self.folder_watcher.stop_watching()
+
+    def compress_clipboard_image(
+        self,
+        target_override: Optional[DropTargetOverride] = None,
+    ) -> bool:
+        """Compress the image currently on the system clipboard."""
+        if self._stopping:
+            return False
+        clipboard = self.app.clipboard()
+        img = clipboard.image()
+        if img.isNull():
+            if self.tray_icon is not None and self.config.get("show_notifications", True):
+                self.tray_icon.showMessage(
+                    "SMOL Clipboard",
+                    "No image found on the clipboard to compress.",
+                    QSystemTrayIcon.Information,
+                    2500,
+                )
+            return False
+
+        temp_file = GLOBAL_TEMP_MANAGER.create_temp_file(prefix="clipboard_", suffix=".png")
+        if not img.save(str(temp_file), "PNG"):
+            return False
+
+        override = target_override or DropTargetOverride(copy_to_clipboard=True)
+        override.copy_to_clipboard = True
+        self.enqueue_files([temp_file], target_override=override)
+        if self.tray_icon is not None and self.config.get("show_notifications", True):
+            self.tray_icon.showMessage(
+                "SMOL Clipboard",
+                "Compressing image from clipboard…",
+                QSystemTrayIcon.Information,
+                2000,
+            )
+        return True
+
+    def undo_last_replacement(self) -> bool:
+        """Undo the most recent replace-original operation."""
+        from smol.utils.trash import GLOBAL_TRASH_UNDO_MANAGER
+        restored = GLOBAL_TRASH_UNDO_MANAGER.undo_last()
+        if restored:
+            if self.tray_icon is not None and self.config.get("show_notifications", True):
+                self.tray_icon.showMessage(
+                    "SMOL Undo",
+                    f"Restored original file: {restored.source_path.name}",
+                    QSystemTrayIcon.Information,
+                    2500,
+                )
+            return True
+        return False
 
     def _on_hold_started(self) -> None:
         if self._stopping:
@@ -677,12 +803,83 @@ class AppController(QObject):
     def _on_batch_finished(self, jobs: List[CompressionJob]) -> None:
         self._worker = None
 
+        # Execute quick-action modifier options (copy to clipboard, safe replace original)
+        for job in jobs:
+            if job.status in (JobStatus.SUCCESS, JobStatus.SKIPPED):
+                override = job.target_override
+                if override is not None:
+                    if override.copy_to_clipboard:
+                        self._copy_job_result_to_clipboard(job)
+                    if override.replace_original:
+                        self._safe_replace_original(job)
+
         self.main_window.queue_view.mark_batch_finished(jobs)
         self.main_window.results_view.add_results(jobs)
         self.main_window.switch_to_results_tab()
 
+        for job in jobs:
+            if job.status in (JobStatus.SUCCESS, JobStatus.SKIPPED):
+                self._recent_jobs.appendleft(job)
+        self._update_tray_recent_menu()
+
         self._present_batch_outcome(jobs)
         self.batch_completed.emit(jobs)
+
+    def _copy_job_result_to_clipboard(self, job: CompressionJob) -> bool:
+        """Copy the compressed file or image directly to the system clipboard."""
+        target_path = (
+            job.output_path
+            if (job.output_path and job.output_path.exists())
+            else job.source_path
+        )
+        if not target_path or not target_path.exists():
+            return False
+        clipboard = self.app.clipboard()
+        from smol.core.models import FileType
+        if job.file_type == FileType.IMAGE:
+            from PyQt5.QtGui import QImage
+            img = QImage(str(target_path))
+            if not img.isNull():
+                clipboard.setImage(img)
+                logger.info("Copied compressed image %s to clipboard.", target_path.name)
+                return True
+        from PyQt5.QtCore import QMimeData, QUrl
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(target_path))])
+        mime.setText(str(target_path))
+        clipboard.setMimeData(mime)
+        logger.info("Copied file %s to clipboard.", target_path.name)
+        return True
+
+    def _safe_replace_original(self, job: CompressionJob) -> bool:
+        """Move original source file safely to OS trash and replace with compressed file."""
+        if not job.output_path or not job.output_path.exists():
+            return False
+        if not job.source_path.exists():
+            return False
+        if job.output_path.resolve() == job.source_path.resolve():
+            return False
+        from smol.utils.trash import GLOBAL_TRASH_UNDO_MANAGER
+        trashed_path, info_path = GLOBAL_TRASH_UNDO_MANAGER.safe_trash_file(job.source_path)
+        if trashed_path is None:
+            logger.warning(
+                "Could not safely trash original file %s; aborting replacement.",
+                job.source_path,
+            )
+            return False
+        try:
+            import shutil
+            shutil.move(str(job.output_path), str(job.source_path))
+            GLOBAL_TRASH_UNDO_MANAGER.record_replacement(
+                job.source_path, trashed_path, info_path
+            )
+            job.output_path = job.source_path
+            job.metadata["replaced_original"] = True
+            logger.info("Replaced original file %s safely with compressed version.", job.source_path)
+            return True
+        except Exception as exc:
+            logger.error("Failed to move compressed file to %s: %s", job.source_path, exc)
+            return False
 
     def _present_batch_outcome(self, jobs: List[CompressionJob]) -> None:
         if not jobs:
