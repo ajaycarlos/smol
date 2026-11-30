@@ -58,22 +58,27 @@ class TestSingleInstance(unittest.TestCase):
         self.lock_path = self.root / "smol.lock"
 
     def tearDown(self) -> None:
-        self._tmp.cleanup()
+        try:
+            self._tmp.cleanup()
+        except OSError:
+            pass
 
     def test_acquire_and_release_lock_lifecycle(self) -> None:
         guard = SingleInstanceGuard(lock_path=self.lock_path)
         self.assertTrue(guard.acquire())
-        self.assertTrue(guard.is_acquired)
-        self.assertFalse(guard.recovered_stale)
-        self.assertTrue(self.lock_path.exists())
+        try:
+            self.assertTrue(guard.is_acquired)
+            self.assertFalse(guard.recovered_stale)
+            self.assertTrue(self.lock_path.exists())
 
-        info = guard.read_owner_info()
-        self.assertIsNotNone(info)
-        self.assertEqual(info["pid"], os.getpid())
-        self.assertIsInstance(info.get("port"), int)
-        self.assertTrue(info.get("token"))
+            info = guard.read_owner_info()
+            self.assertIsNotNone(info)
+            self.assertEqual(info["pid"], os.getpid())
+            self.assertIsInstance(info.get("port"), int)
+            self.assertTrue(info.get("token"))
+        finally:
+            guard.release()
 
-        guard.release()
         self.assertFalse(guard.is_acquired)
         self.assertFalse(self.lock_path.exists())
 
@@ -234,14 +239,16 @@ class TestSingleInstance(unittest.TestCase):
         )
         controller.start(show_window=False)
 
-        # Simulate minimized/hidden window being activated by second launch.
-        controller.main_window.showMinimized()
-        controller.activate_existing_instance()
-        self.app.processEvents()
-        self.assertTrue(controller.main_window.isVisible())
-        self.assertFalse(bool(controller.main_window.windowState() & Qt.WindowMinimized))
+        try:
+            # Simulate minimized/hidden window being activated by second launch.
+            controller.main_window.showMinimized()
+            controller.activate_existing_instance()
+            self.app.processEvents()
+            self.assertTrue(controller.main_window.isVisible())
+            self.assertFalse(bool(controller.main_window.windowState() & Qt.WindowMinimized))
+        finally:
+            # Stopping controller must release lock cleanly.
+            controller.stop()
 
-        # Stopping controller must release lock cleanly.
-        controller.stop()
         self.assertFalse(guard.is_acquired)
         self.assertFalse(self.lock_path.exists())

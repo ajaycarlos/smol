@@ -34,6 +34,11 @@ from smol.config.store import get_default_config_path
 
 logger = logging.getLogger(__name__)
 
+# On Windows, msvcrt.locking applies mandatory byte-range locking. Locking at a high
+# offset (>64 KB) ensures the JSON header (PID, port, token) at bytes 0..4096 remains
+# readable by secondary instances and inspectable without WinError 33 sharing violations.
+_WIN_LOCK_OFFSET = 65536
+
 
 def get_default_lock_path() -> Path:
     """Return the platform-standard per-user lock file path for SMOL."""
@@ -124,7 +129,7 @@ class SingleInstanceGuard:
         self.lock_path: Path = Path(lock_path) if lock_path is not None else get_default_lock_path()
         self._on_activate = on_activate
 
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._lock_fd: Optional[int] = None
         self._pid_fallback_mode: bool = False
         self._acquired: bool = False
@@ -166,8 +171,9 @@ class SingleInstanceGuard:
         """
         if sys.platform == "win32" and msvcrt is not None:
             try:
-                os.lseek(fd, 0, os.SEEK_SET)
+                os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                os.lseek(fd, 0, os.SEEK_SET)
                 return "locked"
             except OSError:
                 return "busy"
@@ -190,8 +196,9 @@ class SingleInstanceGuard:
     def _unlock_fd(self, fd: int) -> None:
         if sys.platform == "win32" and msvcrt is not None:
             try:
-                os.lseek(fd, 0, os.SEEK_SET)
+                os.lseek(fd, _WIN_LOCK_OFFSET, os.SEEK_SET)
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                os.lseek(fd, 0, os.SEEK_SET)
             except OSError:
                 pass
             return
@@ -346,6 +353,11 @@ class SingleInstanceGuard:
 
     def read_owner_info(self) -> Optional[Dict[str, Any]]:
         """Read the current lock file metadata if present."""
+        with self._lock:
+            if self._lock_fd is not None:
+                payload = self._read_fd_payload(self._lock_fd)
+                if payload is not None:
+                    return payload
         try:
             raw = self.lock_path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -354,7 +366,7 @@ class SingleInstanceGuard:
 
     def notify_existing_instance(self, timeout: float = 1.5) -> bool:
         """Signal the active SMOL instance to bring its window to the front."""
-        deadline = time.monotonic() + min(0.5, max(0.05, timeout))
+        deadline = time.monotonic() + max(0.2, timeout)
         info: Optional[Dict[str, Any]] = None
         while time.monotonic() < deadline:
             info = self.read_owner_info()
