@@ -33,7 +33,7 @@ class TestSmartWorkflows(unittest.TestCase):
 
     def test_dropzone_folder_watcher(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            watch_path = Path(tmpdir)
+            watch_path = Path(tmpdir).resolve()
             detected = []
 
             def _on_detected(files):
