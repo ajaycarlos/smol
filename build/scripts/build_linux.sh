@@ -76,7 +76,7 @@ Version: ${APP_VERSION}
 Section: utils
 Priority: optional
 Architecture: amd64
-Maintainer: SMOL Contributors <noreply@example.com>
+Maintainer: ajaycarlos <ajaypulikkal940@gmail.com>
 Depends: libc6, libgl1, libxkbcommon-x11-0, libxcb-xinerama0
 Recommends: ghostscript, ffmpeg
 Description: Hold. Drag. Drop. SMOL. — Local-first desktop file compressor

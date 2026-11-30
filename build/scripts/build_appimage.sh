@@ -95,6 +95,8 @@ cat > "$APPDIR/usr/share/metainfo/smol.appdata.xml" <<EOF
   <name>SMOL</name>
   <summary>Hold. Drag. Drop. SMOL. — Local-first desktop file compressor</summary>
   <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <developer_name>ajaycarlos</developer_name>
   <description>
     <p>A lightweight, 100% offline desktop file-compression utility built around
     a floating radial donut target for images, PDFs, Office docs, media, and ZIPs.</p>

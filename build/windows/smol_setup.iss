@@ -3,9 +3,10 @@
 ; Compile via: ISCC.exe build\windows\smol_setup.iss
 
 #define MyAppName "SMOL"
-#define MyAppVersion "2.0.0"
-#define MyAppPublisher "SMOL"
+#define MyAppVersion "2.5.0"
+#define MyAppPublisher "ajaycarlos"
 #define MyAppURL "https://github.com/ajaycarlos/smol-DnD-file-compressor"
+#define MyAppPublisherURL "https://github.com/ajaycarlos"
 #define MyAppExeName "smol.exe"
 
 [Setup]
@@ -13,7 +14,7 @@ AppId={{9C2E8A4D-7F1B-4C5E-A8D3-6E4F2B1C9A01}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-AppPublisherURL={#MyAppURL}
+AppPublisherURL={#MyAppPublisherURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\{#MyAppName}

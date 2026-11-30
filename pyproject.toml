@@ -4,10 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "smol"
-version = "2.0.0"
+version = "2.5.0"
 description = "Hold. Drag. Drop. SMOL. - A lightweight, local-first desktop file-compression utility."
 readme = "README.md"
 requires-python = ">=3.8"
+authors = [
+    { name = "ajaycarlos", email = "ajaypulikkal940@gmail.com" }
+]
+maintainers = [
+    { name = "ajaycarlos", email = "ajaypulikkal940@gmail.com" }
+]
 dependencies = [
     "PyQt5>=5.15.0",
     "Pillow>=9.0.0",
