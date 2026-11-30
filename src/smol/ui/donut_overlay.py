@@ -2591,7 +2591,7 @@ class DonutOverlay(QWidget):
         font.setPointSizeF(min_pt)
         flags = int(Qt.AlignCenter | Qt.TextWordWrap) if allow_wrap else int(Qt.AlignCenter)
         fm = QFontMetricsF(font)
-        bounds = fm.boundingRect(QRectF(0.0, 0.0, box_w, max_h), flags, text)
+        bounds = fm.boundingRect(QRectF(0.0, 0.0, box_w, max_h * 2.0), flags, text)
         return QFont(font), flags, bounds
 
     def compute_inner_text_layout(
@@ -2627,7 +2627,7 @@ class DonutOverlay(QWidget):
             title,
             QFont.Bold,
             max_pt=11.0 * font_scale,
-            min_pt=max(4.5, 6.0 * min(1.0, font_scale)),
+            min_pt=max(4.0, 4.5 * min(1.0, font_scale)),
             box_w=box_w,
             max_h=title_max_h,
             allow_wrap=True,
