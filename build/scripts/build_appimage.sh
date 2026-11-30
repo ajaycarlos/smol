@@ -11,9 +11,10 @@
 
 set -euo pipefail
 
-APP_VERSION="0.1.0"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
+
+APP_VERSION="${APP_VERSION:-$(python3 -c "import re; print(re.search(r'__version__\s*=\s*[\"\'\']([^\"\'\']+)[\"\'\']', open('src/smol/__init__.py').read()).group(1))")}"
 
 DIST_DIR="$REPO_ROOT/dist"
 PYINSTALLER_BUNDLE="$DIST_DIR/smol"

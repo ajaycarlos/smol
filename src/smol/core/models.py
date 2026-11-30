@@ -55,6 +55,8 @@ class DropTargetOverride:
     target_bytes: Optional[int] = None
     label: str = ""
     size_suffix: str = ""
+    copy_to_clipboard: bool = False
+    replace_original: bool = False
 
 
 @dataclass

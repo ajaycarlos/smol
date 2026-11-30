@@ -18,6 +18,25 @@ TARGET_PRESETS: List[Tuple[str, int]] = [
     ("1 MB", MB_BYTES),
 ]
 
+MEDIA_TARGET_PRESETS: List[Tuple[str, int]] = [
+    ("5 MB", 5 * MB_BYTES),
+    ("10 MB", 10 * MB_BYTES),
+    ("16 MB", 16 * MB_BYTES),
+    ("25 MB", 25 * MB_BYTES),
+    ("50 MB", 50 * MB_BYTES),
+]
+
+PLATFORM_QUICK_LIMITS: List[Tuple[str, str, int]] = [
+    ("discord", "Discord (25 MB)", 25 * MB_BYTES),
+    ("email", "Email Attachment (25 MB)", 25 * MB_BYTES),
+    ("whatsapp", "WhatsApp Media (16 MB)", 16 * MB_BYTES),
+    ("job_portal", "Job / Resume Portal (500 KB)", 500 * KB_BYTES),
+    ("gov_upload", "Gov / ID Upload (200 KB)", 200 * KB_BYTES),
+    ("web_avatar", "Web Avatar (100 KB)", 100 * KB_BYTES),
+]
+
+DEFAULT_ENABLE_SOUNDS: bool = True
+
 PRESET_BYTES_MAP: Dict[str, int] = {label: size for label, size in TARGET_PRESETS}
 
 # Canonical trigger key choices shown in UI; custom keys are also supported.
@@ -83,6 +102,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "output_suffix": "_smol",
     "output_directory": "",  # Empty implies saving adjacent to source file
     "show_notifications": True,
+    "enable_sounds": True,
+    "watch_folder_enabled": False,
+    "watch_folder_path": "",
+    "safe_replace_original": False,
+    "preset_profiles": {},
     "theme": "auto",  # "auto", "dark", "light"
     "first_run_completed": False,
     "batch_concurrency": 2,

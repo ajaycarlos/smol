@@ -169,7 +169,7 @@ DEFAULT_ACTION_WINGS: List[ActionWing] = [
 ]
 
 
-DEFAULT_RADIAL_SEGMENTS: List[RadialSegment] = [
+DEFAULT_IMAGE_RADIAL_SEGMENTS: List[RadialSegment] = [
     RadialSegment("50KB", "50 KB", CompressionMode.TARGET_SIZE, 50 * KB_BYTES, "_50KB"),
     RadialSegment("100KB", "100 KB", CompressionMode.TARGET_SIZE, 100 * KB_BYTES, "_100KB"),
     RadialSegment("200KB", "200 KB", CompressionMode.TARGET_SIZE, 200 * KB_BYTES, "_200KB"),
@@ -184,6 +184,24 @@ DEFAULT_RADIAL_SEGMENTS: List[RadialSegment] = [
         has_branch=True,
     ),
 ]
+
+DEFAULT_MEDIA_RADIAL_SEGMENTS: List[RadialSegment] = [
+    RadialSegment("5MB", "5 MB", CompressionMode.TARGET_SIZE, 5 * MB_BYTES, "_5MB"),
+    RadialSegment("10MB", "10 MB", CompressionMode.TARGET_SIZE, 10 * MB_BYTES, "_10MB"),
+    RadialSegment("16MB", "16 MB", CompressionMode.TARGET_SIZE, 16 * MB_BYTES, "_16MB"),
+    RadialSegment("25MB", "25 MB", CompressionMode.TARGET_SIZE, 25 * MB_BYTES, "_25MB"),
+    RadialSegment("50MB", "50 MB", CompressionMode.TARGET_SIZE, 50 * MB_BYTES, "_50MB"),
+    RadialSegment(
+        "smallest_custom",
+        "Smallest / Custom",
+        CompressionMode.SMALLEST,
+        None,
+        "_smallest",
+        has_branch=True,
+    ),
+]
+
+DEFAULT_RADIAL_SEGMENTS: List[RadialSegment] = DEFAULT_IMAGE_RADIAL_SEGMENTS
 
 
 def _format_target_label(target_bytes: int) -> str:
@@ -397,6 +415,14 @@ class DonutOverlay(QWidget):
 
         self._pending_custom_paths: List[Path] = []
         self._custom_dialog: Optional[CustomTargetDialog] = None
+        self._enable_sounds: bool = True
+        self._hover_file_size: Optional[int] = None
+        self._hover_file_category: Optional[str] = None
+        self._modifier_action: Optional[str] = None
+        self._snap_sound_effect = None
+        self._snap_sound_path: Optional[str] = None
+        self._last_sound_time: float = 0.0
+        self._init_sound_effect()
 
         self._radial_anim = QPropertyAnimation(self, b"radialProgress", self)
         self._radial_anim.setDuration(210)
@@ -708,6 +734,74 @@ class DonutOverlay(QWidget):
             if 0 <= self._hovered_segment_index < len(self._segments):
                 return self._segments[self._hovered_segment_index]
         return None
+
+    def _init_sound_effect(self) -> None:
+        self._snap_sound_effect = None
+        if not getattr(self, "_enable_sounds", True):
+            return
+        try:
+            import io, math, struct, tempfile, wave
+            from PyQt5.QtCore import QUrl
+            from PyQt5.QtMultimedia import QSoundEffect
+
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(44100)
+                frames = []
+                for i in range(int(44100 * 0.016)):
+                    t = i / 44100.0
+                    decay = math.exp(-t * 300.0)
+                    sample = int(32767.0 * 0.35 * decay * math.sin(2.0 * math.pi * 1400.0 * t))
+                    frames.append(struct.pack("<h", max(-32767, min(32767, sample))))
+                w.writeframes(b"".join(frames))
+
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+                f.write(buf.getvalue())
+                self._snap_sound_path = f.name
+
+            effect = QSoundEffect(self)
+            effect.setSource(QUrl.fromLocalFile(self._snap_sound_path))
+            effect.setVolume(0.35)
+            self._snap_sound_effect = effect
+        except Exception:
+            self._snap_sound_effect = None
+
+    def _play_snap_sound(self) -> None:
+        if not getattr(self, "_enable_sounds", True):
+            return
+        now = time.monotonic()
+        if now - getattr(self, "_last_sound_time", 0.0) < 0.06:
+            return
+        self._last_sound_time = now
+        try:
+            if self._snap_sound_effect is not None:
+                self._snap_sound_effect.play()
+        except Exception:
+            pass
+
+    def set_enable_sounds(self, enable: bool) -> None:
+        self._enable_sounds = bool(enable)
+        if self._enable_sounds and self._snap_sound_effect is None:
+            self._init_sound_effect()
+
+    def set_file_category(self, category: Optional[str]) -> None:
+        """Switch petal presets adaptively: 'media' (audio/video) vs 'image' (images/PDFs/docs)."""
+        clean_cat = "media" if category == "media" else "image"
+        if clean_cat == getattr(self, "_hover_file_category", None):
+            return
+        self._hover_file_category = clean_cat
+        if clean_cat == "media":
+            self._segments = list(DEFAULT_MEDIA_RADIAL_SEGMENTS)
+        else:
+            self._segments = list(DEFAULT_IMAGE_RADIAL_SEGMENTS)
+        self._segment_hover_weights = [0.0] * len(self._segments)
+        self._branch_segments = self._build_branch_segments()
+        self._branch_hover_weights = [0.0] * len(self._branch_segments)
+        self._refresh_hover_labels()
+        self._update_hit_mask(force=True)
+        self.update()
 
     def _build_branch_segments(self) -> List[RadialSegment]:
         smallest_seg = RadialSegment(
@@ -1749,6 +1843,7 @@ class DonutOverlay(QWidget):
             self._center_cancel_hovered = False
             self._set_branch_open(True)
             if changed:
+                self._play_snap_sound()
                 self._refresh_hover_labels()
                 self.update()
             return self.hovered_segment
@@ -1765,6 +1860,8 @@ class DonutOverlay(QWidget):
         self._center_cancel_hovered = False
         self._set_branch_open(should_open_branch)
         if changed:
+            if idx is not None:
+                self._play_snap_sound()
             self._refresh_hover_labels()
             self.update()
         return self.hovered_segment
@@ -1775,6 +1872,12 @@ class DonutOverlay(QWidget):
             self._status_title = seg.label
             if seg.is_custom and (seg.force_prompt or not self._custom_configured):
                 self._status_subtitle = "Set size…"
+            elif self._hover_file_size is not None and seg.target_bytes is not None:
+                if seg.target_bytes < self._hover_file_size:
+                    pct = int(round((1.0 - seg.target_bytes / float(self._hover_file_size)) * 100))
+                    self._status_subtitle = f"{_format_target_label(self._hover_file_size)} → {seg.label} (-{pct}%)"
+                else:
+                    self._status_subtitle = f"{_format_target_label(self._hover_file_size)} (already smaller)"
             elif self._hover_count > 0:
                 self._status_subtitle = (
                     f"{self._hover_count} file"
@@ -1789,6 +1892,11 @@ class DonutOverlay(QWidget):
         else:
             self._status_title = "SMOL"
             self._status_subtitle = "Drop file"
+
+        if getattr(self, "_modifier_action", None) == "clipboard":
+            self._status_subtitle = f"{self._status_subtitle} · 📋 Clipboard"
+        elif getattr(self, "_modifier_action", None) == "replace":
+            self._status_subtitle = f"{self._status_subtitle} · ♻ Replace"
 
     def apply_custom_target_input(
         self,
@@ -2325,6 +2433,24 @@ class DonutOverlay(QWidget):
             event.acceptProposedAction()
             return
 
+        # Adaptive contextual petal presets & dynamic reduction sizing
+        total_sz = 0
+        has_media = False
+        for p in paths:
+            try:
+                sfx = p.suffix.lower()
+                if sfx in (
+                    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".flv",
+                    ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".flac",
+                ):
+                    has_media = True
+                if p.exists() and p.is_file():
+                    total_sz += p.stat().st_size
+            except Exception:
+                pass
+        self.set_file_category("media" if has_media else "image")
+        self._hover_file_size = total_sz if total_sz > 0 else None
+
         self._drag_active = True
         self._hover_count = len(paths)
         self._state = DonutState.HOVER_READY
@@ -2348,6 +2474,18 @@ class DonutOverlay(QWidget):
             event.acceptProposedAction()
             return
 
+        mods = (
+            event.keyboardModifiers()
+            if hasattr(event, "keyboardModifiers")
+            else QApplication.keyboardModifiers()
+        )
+        if bool(mods & Qt.ShiftModifier):
+            self._modifier_action = "clipboard"
+        elif bool(mods & Qt.AltModifier):
+            self._modifier_action = "replace"
+        else:
+            self._modifier_action = None
+
         self._state = DonutState.HOVER_READY
         self._scale_target = 1.08
         self._drag_active = True
@@ -2355,13 +2493,17 @@ class DonutOverlay(QWidget):
             self.expand_radial_ring()
         pos = event.pos()
         self.select_segment_at(pos.x(), pos.y())
+        self._refresh_hover_labels()
         event.acceptProposedAction()
 
     def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:
         self._drag_active = False
+        self._hover_file_size = None
+        self._modifier_action = None
         self._center_cancel_hovered = False
         self._center_cancel_weight = 0.0
         self.collapse_radial_ring()
+        self.set_file_category(None)
         if self._state in (DonutState.HOVER_READY, DonutState.UNSUPPORTED):
             self._state = DonutState.SUMMONED
             self._scale_target = 1.0
@@ -2393,6 +2535,20 @@ class DonutOverlay(QWidget):
             )
             return
 
+        mods = (
+            event.keyboardModifiers()
+            if hasattr(event, "keyboardModifiers")
+            else QApplication.keyboardModifiers()
+        )
+        copy_clipboard = (
+            bool(mods & Qt.ShiftModifier)
+            or getattr(self, "_modifier_action", None) == "clipboard"
+        )
+        replace_original = (
+            bool(mods & Qt.AltModifier)
+            or getattr(self, "_modifier_action", None) == "replace"
+        )
+
         pos = event.pos()
         is_center = self.is_center_cancel_at(pos.x(), pos.y())
         chosen_seg = None if is_center else self.select_segment_at(pos.x(), pos.y())
@@ -2419,6 +2575,10 @@ class DonutOverlay(QWidget):
             return
 
         drop_override = chosen_seg.to_drop_override() if chosen_seg is not None else None
+        if drop_override is not None:
+            drop_override.copy_to_clipboard = copy_clipboard
+            drop_override.replace_original = replace_original
+
         label = (
             f"{chosen_seg.label}"
             if chosen_seg is not None
@@ -2677,6 +2837,15 @@ class DonutOverlay(QWidget):
         p_alpha = max(0.0, min(1.0, self._radial_progress))
         primaries, branches, _ = self._compute_petal_geometries()
 
+        # Dynamic current-size marker ring on drag hover
+        if getattr(self, "_hover_file_size", None) is not None and primaries and p_alpha > 0.15:
+            first_geom = primaries[0]
+            marker_r = max(first_geom.r_in - 3.0 * s, self._core_radius_px() + 5.0 * s)
+            marker_pen = QPen(QColor(56, 189, 248, int(135 * p_alpha)), 1.5, Qt.DashLine)
+            painter.setPen(marker_pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(QPointF(cx, cy), marker_r, marker_r)
+
         for geom in primaries:
             idx = geom.index
             seg = geom.segment
@@ -2703,15 +2872,41 @@ class DonutOverlay(QWidget):
             path.arcTo(inner_rect, qt_start_ccw - arc_span, arc_span)
             path.closeSubpath()
 
+            # Dynamic reduction visualizer on hover
+            is_reduction = False
+            pct_savings = 0
+            is_larger = False
+            if self._hover_file_size is not None and seg.target_bytes is not None:
+                if seg.target_bytes < self._hover_file_size:
+                    is_reduction = True
+                    pct_savings = int(round((1.0 - seg.target_bytes / float(self._hover_file_size)) * 100))
+                else:
+                    is_larger = True
+
             alpha_bg = int(round((185 + 55 * hover_w) * p_alpha))
             if hover_w > 0.15:
-                fill_color = QColor(
-                    int(34 + 65 * hover_w),
-                    int(40 + 62 * hover_w),
-                    int(66 + 175 * hover_w),
-                    alpha_bg,
-                )
-                border_color = QColor(129, 140, 248, int(235 * p_alpha))
+                if is_reduction:
+                    fill_color = QColor(
+                        int(20 + 35 * hover_w),
+                        int(50 + 65 * hover_w),
+                        int(45 + 55 * hover_w),
+                        alpha_bg,
+                    )
+                    border_color = QColor(52, 211, 153, int(245 * p_alpha))
+                else:
+                    fill_color = QColor(
+                        int(34 + 65 * hover_w),
+                        int(40 + 62 * hover_w),
+                        int(66 + 175 * hover_w),
+                        alpha_bg,
+                    )
+                    border_color = QColor(129, 140, 248, int(235 * p_alpha))
+            elif is_reduction:
+                fill_color = QColor(18, 32, 28, alpha_bg)
+                border_color = QColor(16, 185, 129, int(175 * p_alpha))
+            elif is_larger:
+                fill_color = QColor(20, 22, 28, int(alpha_bg * 0.85))
+                border_color = QColor(100, 105, 125, int(110 * p_alpha))
             else:
                 fill_color = QColor(22, 24, 34, alpha_bg)
                 border_color = QColor(99, 102, 241, int(135 * p_alpha))
@@ -2743,6 +2938,33 @@ class DonutOverlay(QWidget):
                         Qt.AlignCenter | Qt.TextWordWrap,
                         "Smallest\n/ Custom",
                     )
+                elif is_reduction and pct_savings > 0 and arc_span >= 30.0:
+                    f = QFont("Inter")
+                    f.setPointSizeF((6.5 if arc_span < 34.0 else 7.5) * font_scale)
+                    f.setWeight(QFont.Bold)
+                    painter.setFont(f)
+                    txt_rect = QRectF(lx - 30.0 * s, ly - 14.0 * s, 60.0 * s, 15.0 * s)
+                    painter.drawText(txt_rect, Qt.AlignCenter, seg.label)
+                    bf = QFont("Inter")
+                    bf.setPointSizeF(compact_pt * 0.85)
+                    bf.setWeight(QFont.Bold)
+                    painter.setFont(bf)
+                    painter.setPen(QColor(52, 211, 153, text_alpha))
+                    badge_rect = QRectF(lx - 28.0 * s, ly + 1.0 * s, 56.0 * s, 14.0 * s)
+                    painter.drawText(badge_rect, Qt.AlignCenter, f"-{pct_savings}%")
+                elif is_larger and arc_span >= 30.0:
+                    f = QFont("Inter")
+                    f.setPointSizeF((6.5 if arc_span < 34.0 else 7.5) * font_scale)
+                    f.setWeight(QFont.Bold)
+                    painter.setFont(f)
+                    txt_rect = QRectF(lx - 30.0 * s, ly - 14.0 * s, 60.0 * s, 15.0 * s)
+                    painter.drawText(txt_rect, Qt.AlignCenter, seg.label)
+                    bf = QFont("Inter")
+                    bf.setPointSizeF(compact_pt * 0.78)
+                    painter.setFont(bf)
+                    painter.setPen(QColor(148, 163, 184, int(text_alpha * 0.85)))
+                    badge_rect = QRectF(lx - 28.0 * s, ly + 1.0 * s, 56.0 * s, 14.0 * s)
+                    painter.drawText(badge_rect, Qt.AlignCenter, "larger")
                 else:
                     f = QFont("Inter")
                     f.setPointSizeF((7.0 if arc_span < 34.0 else 8.0) * font_scale)
