@@ -324,6 +324,11 @@ class ConfigStore:
         self._config: Dict[str, Any] = deepcopy(DEFAULT_CONFIG)
 
     @property
+    def path(self) -> Path:
+        """Alias for config_path."""
+        return self.config_path
+
+    @property
     def current(self) -> Dict[str, Any]:
         """Return a copy of the in-memory configuration."""
         return deepcopy(self._config)

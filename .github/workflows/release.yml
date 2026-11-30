@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (e.g. v1.5.0)'
+        description: 'Release tag (e.g. v2.0.0)'
         required: false
-        default: 'v1.5.0'
+        default: 'v2.0.0'
 
 permissions:
   contents: write
@@ -166,8 +166,8 @@ jobs:
           fi
           VER="${TAG#v}"
           if [ "$VER" = "main" ] || [ -z "$VER" ]; then
-            VER="1.5.0"
-            TAG="v1.5.0"
+            VER="2.0.0"
+            TAG="v2.0.0"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"

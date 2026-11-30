@@ -12,7 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from smol.config.store import get_default_config_path
 from smol.utils.file_ops import GLOBAL_TEMP_MANAGER
@@ -214,25 +214,29 @@ def update_linux_desktop_caches(data_home: Optional[Path] = None) -> None:
         Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share")) / "icons" / "hicolor"
     )
 
-    try:
-        subprocess.run(
-            ["update-desktop-database", apps_dir],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=3,
-        )
-    except Exception:
-        pass
+    for app_path in (apps_dir, "/usr/share/applications"):
+        if Path(app_path).is_dir():
+            try:
+                subprocess.run(
+                    ["update-desktop-database", app_path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                )
+            except Exception:
+                pass
 
-    try:
-        subprocess.run(
-            ["gtk-update-icon-cache", "-f", "-t", icons_dir],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=3,
-        )
-    except Exception:
-        pass
+    for icon_path in (icons_dir, "/usr/share/icons/hicolor"):
+        if Path(icon_path).is_dir():
+            try:
+                subprocess.run(
+                    ["gtk-update-icon-cache", "-f", "-t", icon_path],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                )
+            except Exception:
+                pass
 
     # KDE Sycoca refresh if available
     for sycoca_bin in ("kbuildsycoca6", "kbuildsycoca5"):
@@ -246,6 +250,104 @@ def update_linux_desktop_caches(data_home: Optional[Path] = None) -> None:
             break
         except Exception:
             pass
+
+
+def find_linux_privilege_escalator() -> Optional[str]:
+    """Find the first available graphical privilege escalation binary."""
+    for binary in ("pkexec", "gksudo", "kdesudo"):
+        path = shutil.which(binary)
+        if path:
+            return path
+    return None
+
+
+def purge_linux_system_deb(
+    package_name: str = "smol",
+    *,
+    escalator: Optional[str] = None,
+    timeout: int = 120,
+) -> Tuple[bool, str]:
+    """Purge a system-installed Debian/Ubuntu package with graphical privilege escalation.
+
+    Returns (success, message). When escalation is unavailable or rejected, returns
+    clear terminal fallback commands so the package can be purged manually.
+    """
+    esc = escalator or find_linux_privilege_escalator()
+    terminal_hint = f"sudo apt purge -y {package_name}  (or: sudo dpkg -P {package_name})"
+    if not esc:
+        return False, (
+            f"No graphical privilege prompt (pkexec, gksudo, or kdesudo) was found.\n"
+            f"To completely remove SMOL, run this command in a terminal:\n"
+            f"  {terminal_hint}"
+        )
+
+    purge_args: List[str]
+    if shutil.which("apt-get"):
+        purge_args = ["apt-get", "purge", "-y", package_name]
+    elif shutil.which("apt"):
+        purge_args = ["apt", "purge", "-y", package_name]
+    else:
+        purge_args = ["dpkg", "-P", package_name]
+
+    if esc.endswith("gksudo") or esc.endswith("kdesudo"):
+        cmd = [esc, "--"] + purge_args
+    else:
+        cmd = [esc] + purge_args
+
+    env = dict(os.environ)
+    if not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
+        env["DISPLAY"] = ":0"
+    if "XAUTHORITY" not in env:
+        candidate_xauth = Path.home() / ".Xauthority"
+        if candidate_xauth.is_file():
+            env["XAUTHORITY"] = str(candidate_xauth)
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+        )
+        if proc.returncode == 0:
+            return True, f"Successfully purged package '{package_name}' via {Path(esc).name}."
+
+        # If apt-get failed (e.g. front-end lock), attempt direct dpkg -P fallback
+        if purge_args[0] != "dpkg" and shutil.which("dpkg"):
+            dpkg_args = ["dpkg", "-P", package_name]
+            dpkg_cmd = [esc, "--"] + dpkg_args if (esc.endswith("gksudo") or esc.endswith("kdesudo")) else [esc] + dpkg_args
+            dpkg_proc = subprocess.run(
+                dpkg_cmd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=timeout,
+            )
+            if dpkg_proc.returncode == 0:
+                return True, f"Successfully purged package '{package_name}' via {Path(esc).name} (dpkg -P)."
+
+        err_out = (proc.stderr or proc.stdout or "").strip()
+        return False, (
+            f"Administrator privilege was declined or package purge failed ({Path(esc).name} returned {proc.returncode}).\n"
+            f"{err_out}\n\n"
+            f"To finish removing SMOL, run this command in a terminal:\n"
+            f"  {terminal_hint}"
+        )
+    except subprocess.TimeoutExpired:
+        return False, (
+            f"Administrator prompt timed out after {timeout} seconds.\n"
+            f"To finish removing SMOL, run this command in a terminal:\n"
+            f"  {terminal_hint}"
+        )
+    except Exception as exc:
+        return False, (
+            f"Failed to launch {Path(esc).name}: {exc}\n"
+            f"To finish removing SMOL, run this command in a terminal:\n"
+            f"  {terminal_hint}"
+        )
 
 
 def mask_linux_system_desktop_entry(data_home: Optional[Path] = None) -> bool:
@@ -409,7 +511,7 @@ def collect_uninstall_targets(
 
         if ctx.is_system_deb:
             plan.manual_notes.append(
-                "System package detected (/opt/smol). Desktop entry masked; purge system files with: sudo apt purge smol"
+                "System package (.deb) detected. Administrator privilege will be requested to cleanly purge the package and system files."
             )
 
     if ctx.is_source_checkout:
@@ -532,7 +634,26 @@ def perform_uninstall(
     if plan.context.platform.startswith("linux"):
         xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
         if plan.context.is_system_deb:
-            mask_linux_system_desktop_entry(xdg_data)
+            deb_success, deb_msg = purge_linux_system_deb(package_name="smol")
+            if deb_success:
+                result.removed_paths.append(deb_msg)
+                masked_entry = xdg_data / "applications" / "smol.desktop"
+                if masked_entry.is_file():
+                    try:
+                        content = masked_entry.read_text(encoding="utf-8")
+                        if "NoDisplay=true" in content:
+                            masked_entry.unlink()
+                            result.removed_paths.append(str(masked_entry))
+                    except OSError:
+                        pass
+                result.manual_notes = [
+                    n
+                    for n in result.manual_notes
+                    if not n.startswith("System package (.deb) detected")
+                ]
+            else:
+                result.errors.append(deb_msg)
+                mask_linux_system_desktop_entry(xdg_data)
         update_linux_desktop_caches(xdg_data)
 
     if launch_deferred_cleanup and plan.context.is_frozen:

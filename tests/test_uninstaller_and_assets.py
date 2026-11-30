@@ -17,7 +17,9 @@ from smol.utils.uninstaller import (
     InstallContext,
     collect_uninstall_targets,
     detect_install_context,
+    find_linux_privilege_escalator,
     perform_uninstall,
+    purge_linux_system_deb,
 )
 
 
@@ -177,7 +179,7 @@ class TestUninstallerAndAssets(unittest.TestCase):
             self.assertFalse(desktop_lnk.exists())
             self.assertEqual(len(result.removed_registry_entries), 2)
 
-    def test_linux_uninstall_comprehensive_shortcuts_and_system_deb_masking(self) -> None:
+    def test_linux_uninstall_comprehensive_shortcuts_and_system_deb_clean_purge(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home = root / "home"
@@ -220,28 +222,128 @@ class TestUninstallerAndAssets(unittest.TestCase):
 
             with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg_config), "XDG_DATA_HOME": str(xdg_data)}), patch(
                 "smol.utils.uninstaller.update_linux_desktop_caches"
-            ) as mock_caches:
+            ) as mock_caches, patch(
+                "smol.utils.uninstaller.purge_linux_system_deb",
+                return_value=(True, "Successfully purged package 'smol' via pkexec."),
+            ) as mock_purge:
                 plan = collect_uninstall_targets(context=ctx, config_file=cfg_file, home_dir=home)
                 self.assertIn(kde_menu, plan.shortcut_files)
                 self.assertIn(nautilus_script, plan.shortcut_files)
                 self.assertIn(appimage_desktop, plan.shortcut_files)
                 self.assertIn(metainfo_xml, plan.shortcut_files)
+                self.assertIn("Administrator privilege will be requested", plan.manual_notes[0])
 
                 result = perform_uninstall(plan, remove_config=True, remove_registry=False, launch_deferred_cleanup=False)
 
-                mock_caches.assert_called_once()
+                mock_purge.assert_called_once_with(package_name="smol")
+                mock_caches.assert_called()
                 # Verify KDE, Nautilus, AppImage, and metainfo files were cleanly unlinked
                 self.assertFalse(kde_menu.exists())
                 self.assertFalse(nautilus_script.exists())
                 self.assertFalse(appimage_desktop.exists())
                 self.assertFalse(metainfo_xml.exists())
+                self.assertIn("Successfully purged package 'smol' via pkexec.", result.removed_paths)
+                self.assertEqual(result.errors, [])
 
-                # Verify system deb masking desktop entry was generated
+                # Verify masking desktop entry was NOT left behind because package was cleanly purged
+                masked_entry = xdg_data / "applications" / "smol.desktop"
+                self.assertFalse(masked_entry.exists())
+
+    def test_linux_uninstall_system_deb_escalation_failure_falls_back_to_masking(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            xdg_data = home / ".local" / "share"
+            xdg_config = home / ".config"
+            cfg_dir = xdg_config / "smol"
+            cfg_dir.mkdir(parents=True)
+            cfg_file = cfg_dir / "config.json"
+            cfg_file.write_text("{}", encoding="utf-8")
+
+            ctx = InstallContext(
+                platform="linux",
+                is_frozen=False,
+                is_source_checkout=False,
+                install_dir=Path("/opt/smol"),
+                inno_uninstaller=None,
+                is_system_deb=True,
+            )
+
+            error_msg = (
+                "Administrator privilege was declined or package purge failed (pkexec returned 126).\n\n"
+                "To finish removing SMOL, run this command in a terminal:\n"
+                "  sudo apt purge -y smol  (or: sudo dpkg -P smol)"
+            )
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg_config), "XDG_DATA_HOME": str(xdg_data)}), patch(
+                "smol.utils.uninstaller.update_linux_desktop_caches"
+            ), patch(
+                "smol.utils.uninstaller.purge_linux_system_deb",
+                return_value=(False, error_msg),
+            ):
+                plan = collect_uninstall_targets(context=ctx, config_file=cfg_file, home_dir=home)
+                result = perform_uninstall(plan, remove_config=True, remove_registry=False, launch_deferred_cleanup=False)
+
+                self.assertIn(error_msg, result.errors)
+                # When privilege escalation is declined, masking is applied as fallback
                 masked_entry = xdg_data / "applications" / "smol.desktop"
                 self.assertTrue(masked_entry.is_file())
                 masked_content = masked_entry.read_text(encoding="utf-8")
                 self.assertIn("NoDisplay=true", masked_content)
                 self.assertIn("Hidden=true", masked_content)
+
+    def test_find_linux_privilege_escalator(self) -> None:
+        with patch("shutil.which", side_effect=lambda x: "/usr/bin/pkexec" if x == "pkexec" else None):
+            self.assertEqual(find_linux_privilege_escalator(), "/usr/bin/pkexec")
+        with patch("shutil.which", side_effect=lambda x: "/usr/bin/gksudo" if x == "gksudo" else None):
+            self.assertEqual(find_linux_privilege_escalator(), "/usr/bin/gksudo")
+        with patch("shutil.which", return_value=None):
+            self.assertIsNone(find_linux_privilege_escalator())
+
+    def test_purge_linux_system_deb_pkexec_apt_success(self) -> None:
+        mock_proc = type("Proc", (), {"returncode": 0, "stdout": "Purged", "stderr": ""})()
+        with patch("shutil.which", side_effect=lambda x: f"/usr/bin/{x}"), patch(
+            "subprocess.run", return_value=mock_proc
+        ) as mock_run:
+            success, msg = purge_linux_system_deb("smol", escalator="/usr/bin/pkexec")
+            self.assertTrue(success)
+            self.assertIn("Successfully purged package 'smol'", msg)
+            cmd_called = mock_run.call_args[0][0]
+            self.assertEqual(cmd_called, ["/usr/bin/pkexec", "apt-get", "purge", "-y", "smol"])
+
+    def test_purge_linux_system_deb_gksudo_fallback_and_dpkg_fallback(self) -> None:
+        fail_proc = type(
+            "Proc",
+            (),
+            {"returncode": 100, "stdout": "", "stderr": "Could not get lock /var/lib/dpkg/lock-frontend"},
+        )()
+        ok_proc = type("Proc", (), {"returncode": 0, "stdout": "dpkg purged", "stderr": ""})()
+        with patch("shutil.which", side_effect=lambda x: f"/usr/bin/{x}"), patch(
+            "subprocess.run", side_effect=[fail_proc, ok_proc]
+        ) as mock_run:
+            success, msg = purge_linux_system_deb("smol", escalator="/usr/bin/gksudo")
+            self.assertTrue(success)
+            self.assertIn("dpkg -P", msg)
+            self.assertEqual(mock_run.call_count, 2)
+            first_cmd = mock_run.call_args_list[0][0][0]
+            second_cmd = mock_run.call_args_list[1][0][0]
+            self.assertEqual(first_cmd, ["/usr/bin/gksudo", "--", "apt-get", "purge", "-y", "smol"])
+            self.assertEqual(second_cmd, ["/usr/bin/gksudo", "--", "dpkg", "-P", "smol"])
+
+    def test_purge_linux_system_deb_no_escalator_returns_terminal_command(self) -> None:
+        with patch("shutil.which", return_value=None):
+            success, msg = purge_linux_system_deb("smol")
+            self.assertFalse(success)
+            self.assertIn("sudo apt purge -y smol", msg)
+
+    def test_purge_linux_system_deb_cancelled_returns_clear_error(self) -> None:
+        cancel_proc = type("Proc", (), {"returncode": 126, "stdout": "", "stderr": "polkit dismissed"})()
+        with patch("shutil.which", side_effect=lambda x: f"/usr/bin/{x}"), patch(
+            "subprocess.run", return_value=cancel_proc
+        ):
+            success, msg = purge_linux_system_deb("smol", escalator="/usr/bin/pkexec")
+            self.assertFalse(success)
+            self.assertIn("declined or package purge failed", msg)
+            self.assertIn("sudo apt purge -y smol", msg)
 
     def test_detect_install_context_recognizes_source_checkout(self) -> None:
         ctx = detect_install_context(is_frozen=False)
@@ -260,6 +362,54 @@ class TestUninstallerAndAssets(unittest.TestCase):
         win.advanced_toggle_btn.setChecked(True)
         self.assertFalse(win.advanced_maintenance_card.isHidden())
         self.assertIn("Uninstall SMOL", win.uninstall_btn.text())
+
+    def test_app_controller_deb_uninstall_flow(self) -> None:
+        from smol.app_controller import AppController
+        from smol.config.store import ConfigStore
+        from smol.utils.uninstaller import UninstallPlan, UninstallResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            controller = AppController(self._app, config_store=ConfigStore(config_path=cfg_path))
+            self.addCleanup(controller.stop)
+
+            deb_ctx = InstallContext(
+                platform="linux",
+                is_frozen=True,
+                is_source_checkout=False,
+                install_dir=Path("/opt/smol"),
+                inno_uninstaller=None,
+                is_system_deb=True,
+            )
+            plan = UninstallPlan(
+                context=deb_ctx,
+                config_dir=Path(tmp),
+                config_file=cfg_path,
+                lock_file=Path(tmp) / "smol.lock",
+            )
+            res = UninstallResult(
+                removed_paths=["Successfully purged package 'smol' via pkexec."],
+                errors=[],
+                manual_notes=[],
+            )
+
+            with patch("smol.utils.uninstaller.collect_uninstall_targets", return_value=plan), patch(
+                "smol.utils.uninstaller.perform_uninstall", return_value=res
+            ) as mock_perform, patch(
+                "PyQt5.QtWidgets.QMessageBox.information"
+            ) as mock_info, patch.object(
+                self._app, "quit"
+            ) as mock_quit:
+                controller.uninstall_application(remove_config=True)
+                mock_perform.assert_called_once_with(
+                    plan,
+                    remove_config=True,
+                    remove_registry=True,
+                    launch_deferred_cleanup=True,
+                )
+                mock_info.assert_called_once()
+                self.assertIn("successfully uninstalled", mock_info.call_args[0][2])
+                mock_quit.assert_called_once()
 
     def test_canonical_donut_proportions_match_across_assets_and_overlay(self) -> None:
         canonical_ratio = DonutOverlay._CORE_THICKNESS / DonutOverlay._CORE_RADIUS

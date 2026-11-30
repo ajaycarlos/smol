@@ -315,21 +315,27 @@ class AppController(QObject):
             and plan.context.inno_uninstaller is not None
             and plan.context.inno_uninstaller.is_file()
         )
-        if not is_windows_inno and (result.errors or result.manual_notes):
-            lines = []
-            if result.removed_paths:
-                lines.append(f"Removed {len(result.removed_paths)} item(s).")
-            if result.deferred_cleanup:
-                lines.append(result.deferred_cleanup)
-            if result.manual_notes:
-                lines.extend(result.manual_notes)
+        if not is_windows_inno:
             if result.errors:
-                lines.extend(result.errors)
-            QMessageBox.information(
-                None,
-                "SMOL Uninstall",
-                "\n".join(lines),
-            )
+                lines = list(result.errors)
+                if result.removed_paths:
+                    lines.append(f"\nPartially cleaned ({len(result.removed_paths)} item(s) removed).")
+                QMessageBox.warning(
+                    None,
+                    "SMOL Uninstall",
+                    "\n".join(lines),
+                )
+            else:
+                lines = [f"SMOL was successfully uninstalled ({len(result.removed_paths)} item(s) removed)."]
+                if result.deferred_cleanup:
+                    lines.append(result.deferred_cleanup)
+                if result.manual_notes:
+                    lines.extend(result.manual_notes)
+                QMessageBox.information(
+                    None,
+                    "SMOL Uninstall",
+                    "\n".join(lines),
+                )
 
         self.app.quit()
 

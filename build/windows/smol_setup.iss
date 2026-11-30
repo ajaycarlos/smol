@@ -3,7 +3,7 @@
 ; Compile via: ISCC.exe build\windows\smol_setup.iss
 
 #define MyAppName "SMOL"
-#define MyAppVersion "1.5.0"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "SMOL"
 #define MyAppURL "https://github.com/ajaycarlos/smol-DnD-file-compressor"
 #define MyAppExeName "smol.exe"
