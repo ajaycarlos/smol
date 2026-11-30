@@ -125,9 +125,10 @@ def main(lock_path: Optional[str] = None, argv: Optional[object] = None) -> int:
 
     from smol.cli import execute_cli, is_cli_command
 
-    if is_cli_command(args_list):
-        maybe_reexec_into_project_venv(args_list, logger_obj=logger)
-        return execute_cli(args_list)
+    if is_cli_command(argv):
+        effective_args = list(sys.argv[1:] if argv is None else argv)
+        maybe_reexec_into_project_venv(effective_args, logger_obj=logger)
+        return execute_cli(effective_args)
 
     if not _preflight_environment():
         return 1

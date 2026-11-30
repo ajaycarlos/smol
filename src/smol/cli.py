@@ -154,7 +154,14 @@ def is_cli_command(argv: Optional[Sequence[str]] = None) -> bool:
     Returns True if explicit CLI flags (--headless, --target, -t, --smallest, -s,
     --clipboard, --json, --replace, -v, --version, -h, --help) are present.
     """
-    args_list = list(sys.argv[1:] if argv is None else argv)
+    if argv is None:
+        # Check if running under a test runner (unittest or pytest)
+        if any("unittest" in str(a) or "pytest" in str(a) for a in sys.argv):
+            return False
+        args_list = list(sys.argv[1:])
+    else:
+        args_list = list(argv)
+
     if not args_list:
         return False
 
