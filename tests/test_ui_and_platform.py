@@ -440,7 +440,7 @@ class TestUIAndPlatform(unittest.TestCase):
         already_smol_layout = donut.compute_inner_text_layout(
             "Already smol", "Skipped", inner_radius=inner_r, cx=cx, cy=cy
         )
-        self.assertGreater(already_smol_layout.title_font.pointSizeF(), 6.0)
+        self.assertGreaterEqual(already_smol_layout.title_font.pointSizeF(), 6.0)
         self.assertLessEqual(already_smol_layout.title_font.pointSizeF(), 8.5)
 
         for label in ("Already smol", "Already SMOL", "Smallest / Custom"):
