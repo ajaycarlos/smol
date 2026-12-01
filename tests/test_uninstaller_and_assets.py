@@ -508,6 +508,46 @@ class TestUninstallerAndAssets(unittest.TestCase):
         main_py = (repo_root / "src" / "smol" / "main.py").read_text(encoding="utf-8")
         self.assertIn('setDesktopFileName("smol")', main_py)
 
+    def test_packaging_metadata_owner_website_description_and_version(self) -> None:
+        from smol import __version__
+
+        repo_root = Path(__file__).resolve().parents[1]
+        self.assertEqual(__version__, "3.0.0")
+
+        build_linux_sh = (repo_root / "build" / "scripts" / "build_linux.sh").read_text(encoding="utf-8")
+        self.assertIn("Owner: ajaycarlos <ajaycarlos.is-a.dev>", build_linux_sh)
+        self.assertIn("ajaycarlos.is-a.dev", build_linux_sh)
+        self.assertIn("Description: Hold. Drag. Drop. Smol.", build_linux_sh)
+        self.assertNotIn("Local-first desktop file compressor", build_linux_sh)
+        self.assertNotIn("gmail.com", build_linux_sh)
+
+        build_appimage_sh = (repo_root / "build" / "scripts" / "build_appimage.sh").read_text(encoding="utf-8")
+        self.assertIn("<summary>Hold. Drag. Drop. Smol.</summary>", build_appimage_sh)
+        self.assertIn("https://ajaycarlos.is-a.dev", build_appimage_sh)
+
+        iss_text = (repo_root / "build" / "windows" / "smol_setup.iss").read_text(encoding="utf-8")
+        self.assertIn('#define MyAppVersion "3.0.0"', iss_text)
+        self.assertIn("ajaycarlos.is-a.dev", iss_text)
+        self.assertIn("Hold. Drag. Drop. Smol.", iss_text)
+        self.assertNotIn("gmail.com", iss_text)
+
+        pkgbuild = (repo_root / "packaging" / "aur" / "PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("# Owner: ajaycarlos <ajaycarlos.is-a.dev>", pkgbuild)
+        self.assertIn("pkgver=3.0.0", pkgbuild)
+        self.assertNotIn("gmail.com", pkgbuild)
+
+        pyproject = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('version = "3.0.0"', pyproject)
+        self.assertIn("ajaycarlos.is-a.dev", pyproject)
+        self.assertNotIn("gmail.com", pyproject)
+
+        winget = (repo_root / "packaging" / "winget" / "smol.yaml").read_text(encoding="utf-8")
+        self.assertIn("PackageVersion: 3.0.0", winget)
+        self.assertIn("https://ajaycarlos.is-a.dev", winget)
+
+        scoop = (repo_root / "packaging" / "scoop" / "smol.json").read_text(encoding="utf-8")
+        self.assertIn('"version": "3.0.0"', scoop)
+
 
 if __name__ == "__main__":
     unittest.main()

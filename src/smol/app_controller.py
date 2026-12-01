@@ -158,8 +158,9 @@ class AppController(QObject):
             output_suffix=str(self.config.get("output_suffix", "_smol")),
             parent=self,
         )
-        self._sync_folder_watcher()
         self._stopping = False
+        self._service_active = False
+        self._onboarding_pending = False
         self._active_onboarding: Optional[OnboardingView] = None
         self._active_preferences: Optional[PreferencesView] = None
 
@@ -171,6 +172,10 @@ class AppController(QObject):
         self._hover_release_grace = QTimer(self)
         self._hover_release_grace.setSingleShot(True)
         self._hover_release_grace.timeout.connect(self._hide_if_not_active)
+
+        self._onboarding_launch_timer = QTimer(self)
+        self._onboarding_launch_timer.setSingleShot(True)
+        self._onboarding_launch_timer.timeout.connect(self.open_onboarding)
 
         self._connect_signals()
 
@@ -198,28 +203,64 @@ class AppController(QObject):
 
         self.app.aboutToQuit.connect(self.stop)
 
+    @property
+    def is_service_active(self) -> bool:
+        """Return True once onboarding is satisfied and live background services are active."""
+        return self._service_active and not self._stopping
+
+    def _is_live_interaction_allowed(self) -> bool:
+        """Return True only when live donut/compression triggers are permitted."""
+        return (
+            not self._stopping
+            and self._service_active
+            and not self._onboarding_pending
+            and self._active_onboarding is None
+        )
+
     def start(self, show_window: bool = True) -> None:
-        """Initialize styling, icons, tray, key listener, and initial window."""
+        """Initialize styling, icons, and either first-run onboarding or live SMOL services."""
         self._stopping = False
         load_brand_fonts()
         self._apply_theme()
         self._apply_app_icon()
+        self.main_window.update_config_summary(self.config)
+
+        needs_onboarding = show_window and not bool(self.config.get("first_run_completed", False))
+        if needs_onboarding:
+            self._service_active = False
+            self._onboarding_pending = True
+            self.key_listener.stop()
+            self.folder_watcher.stop_watching()
+            self.donut.hide_overlay()
+            self.app.setQuitOnLastWindowClosed(True)
+            self.main_window.set_hide_on_close(False)
+            self._onboarding_launch_timer.start(50)
+        else:
+            self._onboarding_pending = False
+            self._onboarding_launch_timer.stop()
+            self._activate_live_service(show_main_window=show_window)
+
+    def _activate_live_service(self, show_main_window: bool = True) -> None:
+        """Activate tray icon, global key listener, folder watcher, and dashboard."""
+        if self._stopping:
+            return
+        self._onboarding_pending = False
+        self._service_active = True
         self._setup_tray()
 
         if self.tray_icon is not None and self.tray_icon.isVisible():
             self.app.setQuitOnLastWindowClosed(False)
             self.main_window.set_hide_on_close(True)
         else:
+            self.app.setQuitOnLastWindowClosed(True)
             self.main_window.set_hide_on_close(False)
 
         self._initialize_key_listener()
+        self._sync_folder_watcher()
         self.main_window.update_config_summary(self.config)
 
-        if show_window:
-            if not self.config.get("first_run_completed", False):
-                QTimer.singleShot(50, self.open_onboarding)
-            else:
-                self.main_window.show()
+        if show_main_window:
+            self._show_main_window()
 
     def _initialize_key_listener(self) -> bool:
         """Stop any previous hook state, start global hooks if supported, and sync UI status."""
@@ -255,7 +296,7 @@ class AppController(QObject):
 
     def reinitialize_key_listener(self) -> bool:
         """Cleanly restart global hooks from fallback or running mode without app restart."""
-        if self._stopping:
+        if self._stopping or not self._service_active:
             return False
         self._hover_release_grace.stop()
         return self._initialize_key_listener()
@@ -265,12 +306,28 @@ class AppController(QObject):
         if self._stopping:
             return
         self._stopping = True
+        self._service_active = False
+        self._onboarding_pending = False
+        self._onboarding_launch_timer.stop()
         self._hover_release_grace.stop()
         self._pending_batches.clear()
         self.key_listener.stop()
         if hasattr(self, "folder_watcher"):
             self.folder_watcher.stop_watching()
         self.donut.hide_overlay()
+        self.main_window.set_hide_on_close(False)
+        self.main_window.hide()
+
+        if self._active_onboarding is not None:
+            try:
+                self._active_onboarding.reject()
+            except Exception:
+                pass
+        if self._active_preferences is not None:
+            try:
+                self._active_preferences.reject()
+            except Exception:
+                pass
 
         if self._worker is not None:
             self._worker.request_cancel()
@@ -492,13 +549,25 @@ class AppController(QObject):
         self.main_window.activateWindow()
 
     def activate_existing_instance(self) -> None:
-        """Bring the existing SMOL window to the front on duplicate launch."""
+        """Bring the existing SMOL window (or onboarding dialog) to the front on duplicate launch."""
         if self._stopping:
+            return
+        if self._active_onboarding is not None:
+            self._active_onboarding.showNormal()
+            self._active_onboarding.raise_()
+            self._active_onboarding.activateWindow()
+            return
+        if self._onboarding_pending or (
+            not self._service_active and not self.config.get("first_run_completed", False)
+        ):
+            self.open_onboarding()
             return
         self._show_main_window()
 
     def toggle_donut_manual(self) -> None:
         """Toggle floating donut manually (test overlay or fallback on restricted hosts)."""
+        if not self._is_live_interaction_allowed():
+            return
         self._hover_release_grace.stop()
         if self.donut.state == DonutState.COMPRESSING:
             self.donut.raise_()
@@ -539,29 +608,54 @@ class AppController(QObject):
 
     def open_onboarding(self) -> None:
         """Display the guided Get Started experience and interactive tutorial."""
+        if self._stopping:
+            return
         if self._active_onboarding is not None:
+            self._active_onboarding.showNormal()
             self._active_onboarding.raise_()
             self._active_onboarding.activateWindow()
             return
+
+        self._onboarding_pending = False
+        self._onboarding_launch_timer.stop()
+        self._hover_release_grace.stop()
+        self.key_listener.cancel_hold()
+        self.donut.hide_overlay()
+
+        was_first_run = not bool(self.config.get("first_run_completed", False))
         parent = self.main_window if self.main_window.isVisible() else None
         dialog = OnboardingView(self.config, parent=parent)
         self._active_onboarding = dialog
+        accepted = False
         try:
-            if dialog.exec_() == OnboardingView.Accepted:
+            result = dialog.exec_()
+            accepted = result == OnboardingView.Accepted and dialog.is_completed
+            if accepted:
                 self._apply_updated_config(dialog.updated_config())
-            elif not self.config.get("first_run_completed", False):
-                cfg = dict(self.config)
-                cfg["first_run_completed"] = True
-                self._apply_updated_config(cfg)
         finally:
             self._active_onboarding = None
-            if not self.main_window.isVisible():
-                self.main_window.show()
-                self.main_window.raise_()
-                self.main_window.activateWindow()
+
+        if self._stopping:
+            return
+
+        if accepted:
+            if not self._service_active:
+                self._activate_live_service(show_main_window=True)
+            else:
+                self._show_main_window()
+            return
+
+        # Early close / cancel before clicking 'Start using SMOL':
+        # Never falsely mark onboarding complete or launch the main window/service on first run.
+        if was_first_run and not self.config.get("first_run_completed", False):
+            self.quit_application()
+        elif self.main_window.isVisible():
+            self._show_main_window()
 
     def open_preferences(self) -> None:
         """Display the preferences dialog and persist updated settings."""
+        if self._stopping or not self._service_active or self._active_onboarding is not None:
+            return
         if self._active_preferences is not None:
             self._active_preferences.raise_()
             self._active_preferences.activateWindow()
@@ -573,7 +667,7 @@ class AppController(QObject):
             dialog.show()
             dialog.raise_()
             dialog.activateWindow()
-            if dialog.exec_() == PreferencesView.Accepted:
+            if dialog.exec_() == PreferencesView.Accepted and not self._stopping:
                 self._apply_updated_config(dialog.updated_config())
         finally:
             self._active_preferences = None
@@ -619,7 +713,8 @@ class AppController(QObject):
         self.donut.set_size_scale(float(self.config.get("donut_scale", DEFAULT_DONUT_SCALE)))
         self.donut.set_enable_sounds(bool(self.config.get("enable_sounds", True)))
         self._sync_donut_custom_target()
-        self._sync_folder_watcher()
+        if self._service_active:
+            self._sync_folder_watcher()
         self._apply_theme()
         self.main_window.update_config_summary(self.config)
 
@@ -640,7 +735,7 @@ class AppController(QObject):
         target_override: Optional[DropTargetOverride] = None,
     ) -> bool:
         """Compress the image currently on the system clipboard."""
-        if self._stopping:
+        if not self._is_live_interaction_allowed():
             return False
         clipboard = self.app.clipboard()
         img = clipboard.image()
@@ -686,7 +781,7 @@ class AppController(QObject):
         return False
 
     def _on_hold_started(self) -> None:
-        if self._stopping:
+        if not self._is_live_interaction_allowed():
             return
         self._hover_release_grace.stop()
         if self.donut.state == DonutState.COMPRESSING:
@@ -706,7 +801,7 @@ class AppController(QObject):
         self.key_listener.cancel_hold()
 
     def _on_hold_ended(self) -> None:
-        if self._stopping:
+        if not self._is_live_interaction_allowed():
             return
         if (
             self.donut.state == DonutState.COMPRESSING
@@ -742,7 +837,7 @@ class AppController(QObject):
         target_override: Optional[DropTargetOverride] = None,
     ) -> None:
         """Queue one or more dropped/selected file paths for background compression."""
-        if self._stopping:
+        if self._stopping or not self._service_active:
             return
         clean_paths: List[Path] = []
         seen = set()

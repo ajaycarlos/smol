@@ -5,8 +5,9 @@
 #define MyAppName "SMOL"
 #define MyAppVersion "3.0.0"
 #define MyAppPublisher "ajaycarlos"
-#define MyAppURL "https://github.com/ajaycarlos/smol-DnD-file-compressor"
-#define MyAppPublisherURL "https://github.com/ajaycarlos"
+#define MyAppURL "https://ajaycarlos.is-a.dev"
+#define MyAppPublisherURL "https://ajaycarlos.is-a.dev"
+#define MyAppSupportURL "https://github.com/ajaycarlos/smol-DnD-file-compressor"
 #define MyAppExeName "smol.exe"
 
 [Setup]
@@ -15,8 +16,13 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppPublisherURL}
-AppSupportURL={#MyAppURL}
-AppUpdatesURL={#MyAppURL}
+AppSupportURL={#MyAppSupportURL}
+AppUpdatesURL={#MyAppSupportURL}
+AppComments=Hold. Drag. Drop. Smol.
+VersionInfoCompany=ajaycarlos (ajaycarlos.is-a.dev)
+VersionInfoDescription=Hold. Drag. Drop. Smol.
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes

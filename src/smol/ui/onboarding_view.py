@@ -21,8 +21,22 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    pyqtSignal,
+)
 from PyQt5.QtGui import (
+    QCloseEvent,
     QColor,
     QDragEnterEvent,
     QDragLeaveEvent,
@@ -40,6 +54,7 @@ from PyQt5.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -310,7 +325,7 @@ class SampleFileBadge(QWidget):
 
 
 class DraggableSampleFile(QFrame):
-    """Interactive sample file tile that spawns SMOL's radial donut on drag (no Ctrl needed)."""
+    """Interactive sample file tile that spawns SMOL's radial donut on drag."""
 
     drag_started = pyqtSignal(str, QPointF)  # sample_key, pos_in_stage
     drag_moved = pyqtSignal(str, QPointF)  # sample_key, pos_in_stage
@@ -338,6 +353,12 @@ class DraggableSampleFile(QFrame):
         self._press_local_pos: Optional[QPointF] = None
         self._is_dragging = False
         self._is_highlighted = False
+        self._hover_progress = 0.0
+
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(150)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._hover_anim.valueChanged.connect(self._on_hover_anim_value)
 
         self.setObjectName("SampleFileCard")
         self.setCursor(Qt.OpenHandCursor)
@@ -348,11 +369,11 @@ class DraggableSampleFile(QFrame):
         self._stage_widget = stage_widget
 
     def _build_ui(self) -> None:
-        self._apply_card_style(highlighted=False)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(4)
         layout.setAlignment(Qt.AlignCenter)
+        self._tile_layout = layout
 
         icon_row = QHBoxLayout()
         icon_row.setContentsMargins(0, 0, 0, 0)
@@ -381,6 +402,13 @@ class DraggableSampleFile(QFrame):
             "QLabel { font-size: 10px; font-weight: 600; color: #64748b; background: transparent; border: none; padding: 0px; }"
         )
         layout.addWidget(self.size_lbl)
+        self._apply_card_style(highlighted=False)
+
+    def _on_hover_anim_value(self, value: Any) -> None:
+        self._hover_progress = max(0.0, min(1.0, float(value)))
+        lift = int(round(2.0 * self._hover_progress))
+        self._tile_layout.setContentsMargins(8, 8 - lift, 8, 8 + lift)
+        self._apply_card_style(highlighted=self._is_highlighted)
 
     def _apply_card_style(self, highlighted: bool = False) -> None:
         self._is_highlighted = highlighted
@@ -392,18 +420,45 @@ class DraggableSampleFile(QFrame):
                 "  border-radius: 12px;"
                 "}"
             )
-        else:
+            return
+
+        p = self._hover_progress
+        if p <= 0.01:
             self.setStyleSheet(
                 "QFrame#SampleFileCard {"
                 "  background-color: transparent;"
                 "  border: 1px solid transparent;"
                 "  border-radius: 12px;"
                 "}"
-                "QFrame#SampleFileCard:hover {"
-                "  background-color: #1c2030;"
-                "  border: 1px solid #2b3149;"
+            )
+        else:
+            bg_a = int(round(215 * p))
+            bd_a = int(round(190 * p))
+            self.setStyleSheet(
+                "QFrame#SampleFileCard {"
+                f"  background-color: rgba(28, 32, 48, {bg_a});"
+                f"  border: 1px solid rgba(56, 70, 108, {bd_a});"
+                "  border-radius: 12px;"
                 "}"
             )
+
+    def enterEvent(self, event: QEvent) -> None:  # type: ignore[override]
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._hover_progress)
+        self._hover_anim.setEndValue(1.0)
+        self._hover_anim.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:  # type: ignore[override]
+        if not self._is_dragging:
+            self._hover_anim.stop()
+            self._hover_anim.setStartValue(self._hover_progress)
+            self._hover_anim.setEndValue(0.0)
+            self._hover_anim.start()
+        super().leaveEvent(event)
+
+    def stop_animations(self) -> None:
+        self._hover_anim.stop()
 
     def set_highlighted(self, highlighted: bool) -> None:
         self._apply_card_style(highlighted)
@@ -481,7 +536,16 @@ class _DragGhostOverlay(QWidget):
         self._badge = "JPG"
         self._accent = QColor("#38bdf8")
         self._label = "photo.jpg"
+        self._appear_scale = 1.0
+        self._pop_anim = QVariantAnimation(self)
+        self._pop_anim.setDuration(120)
+        self._pop_anim.setEasingCurve(QEasingCurve.OutBack)
+        self._pop_anim.valueChanged.connect(self._on_pop_value)
         self.hide()
+
+    def _on_pop_value(self, value: Any) -> None:
+        self._appear_scale = float(value)
+        self.update()
 
     def show_ghost(
         self,
@@ -495,9 +559,14 @@ class _DragGhostOverlay(QWidget):
         self._badge = badge
         self._accent = QColor(accent_hex)
         self._label = label
+        self._pop_anim.stop()
+        self._appear_scale = 0.86
+        self._pop_anim.setStartValue(0.86)
+        self._pop_anim.setEndValue(1.0)
         if not self.isVisible():
             self.show()
         self.raise_()
+        self._pop_anim.start()
         self.update()
 
     def move_ghost(self, pos: QPointF) -> None:
@@ -505,6 +574,7 @@ class _DragGhostOverlay(QWidget):
         self.update()
 
     def hide_ghost(self) -> None:
+        self._pop_anim.stop()
         self._visible = False
         self.hide()
 
@@ -528,6 +598,13 @@ class _DragGhostOverlay(QWidget):
         pill_h = 28.0
 
         rect = QRectF(gx + 10.0, gy + 10.0, pill_w, pill_h)
+        if abs(self._appear_scale - 1.0) > 1e-3:
+            painter.save()
+            cx = rect.center().x()
+            cy = rect.center().y()
+            painter.translate(cx, cy)
+            painter.scale(self._appear_scale, self._appear_scale)
+            painter.translate(-cx, -cy)
         painter.setBrush(QColor(22, 26, 40, 232))
         painter.setPen(QPen(self._accent, 1.3))
         painter.drawRoundedRect(rect, 8.0, 8.0)
@@ -549,21 +626,24 @@ class _DragGhostOverlay(QWidget):
         txt_rect = QRectF(badge_rect.right() + 6.0, rect.top(), rect.right() - badge_rect.right() - 10.0, pill_h)
         elided = fm.elidedText(self._label, Qt.ElideRight, txt_rect.width())
         painter.drawText(txt_rect, Qt.AlignVCenter | Qt.AlignLeft, elided)
+        if abs(self._appear_scale - 1.0) > 1e-3:
+            painter.restore()
 
 
 class CompressedOutputChip(QFrame):
-    """Compact pill chip representing a compressed output item in the tutorial results area."""
+    """Compact pill chip showing format badge and resulting filename in the tutorial."""
 
     def __init__(
         self,
         badge_text: str,
         accent_hex: str,
         output_name: str,
-        stats_text: str,
+        stats_text: str = "",
         skipped: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
+        self.badge_text = badge_text
         self.output_name = output_name
         self.stats_text = stats_text
         self.setObjectName("CompressedOutputChip")
@@ -578,8 +658,8 @@ class CompressedOutputChip(QFrame):
         lay.setContentsMargins(8, 5, 10, 5)
         lay.setSpacing(7)
 
-        badge = QLabel(badge_text)
-        badge.setStyleSheet(
+        self.badge_label = QLabel(badge_text)
+        self.badge_label.setStyleSheet(
             f"QLabel {{"
             f"  background-color: {accent_hex};"
             f"  color: #090d16;"
@@ -590,20 +670,28 @@ class CompressedOutputChip(QFrame):
             f"  border: none;"
             f"}}"
         )
-        lay.addWidget(badge)
+        lay.addWidget(self.badge_label)
 
-        name_lbl = QLabel(output_name)
-        name_lbl.setStyleSheet(
+        self.name_label = QLabel(output_name)
+        self.name_label.setStyleSheet(
             "QLabel { font-size: 12px; font-weight: 700; color: #f8fafc; background: transparent; border: none; }"
         )
-        lay.addWidget(name_lbl)
+        lay.addWidget(self.name_label)
 
-        stat_color = "#94a3b8" if skipped else "#34d399"
-        stat_lbl = QLabel(stats_text)
-        stat_lbl.setStyleSheet(
-            f"QLabel {{ font-size: 11px; font-weight: 700; color: {stat_color}; background: transparent; border: none; }}"
-        )
-        lay.addWidget(stat_lbl)
+        # Smooth fade-in entrance on addition
+        self._fade_effect = QGraphicsOpacityEffect(self)
+        self._fade_effect.setOpacity(0.0)
+        self.setGraphicsEffect(self._fade_effect)
+        self._fade_anim = QPropertyAnimation(self._fade_effect, b"opacity", self)
+        self._fade_anim.setDuration(220)
+        self._fade_anim.setStartValue(0.0)
+        self._fade_anim.setEndValue(1.0)
+        self._fade_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade_anim.finished.connect(self._on_fade_finished)
+        self._fade_anim.start()
+
+    def _on_fade_finished(self) -> None:
+        self._fade_effect.setEnabled(False)
 
 
 class InteractiveDonutArena(QFrame):
@@ -640,21 +728,41 @@ class InteractiveDonutArena(QFrame):
         self._hint_reset_timer.setSingleShot(True)
         self._hint_reset_timer.timeout.connect(self._reset_hint_idle)
 
+        self._stage_flash_anim = QVariantAnimation(self)
+        self._stage_flash_anim.setDuration(420)
+        self._stage_flash_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._stage_flash_anim.setStartValue(1.0)
+        self._stage_flash_anim.setEndValue(0.0)
+        self._stage_flash_anim.valueChanged.connect(self._on_stage_flash_value)
+
         self._build_ui()
 
-    def _build_ui(self) -> None:
+    def _apply_arena_border(self, flash_alpha: float = 0.0) -> None:
+        if flash_alpha <= 0.01:
+            border_color = "#252a3d"
+        else:
+            r = int(round(37 + (16 - 37) * flash_alpha))
+            g = int(round(42 + (185 - 42) * flash_alpha))
+            b = int(round(61 + (129 - 61) * flash_alpha))
+            border_color = f"rgb({r}, {g}, {b})"
         self.setStyleSheet(
             "QFrame#InteractiveDonutArena {"
             "  background-color: #141723;"
-            "  border: 1px solid #252a3d;"
+            f"  border: 1px solid {border_color};"
             "  border-radius: 14px;"
             "}"
         )
+
+    def _on_stage_flash_value(self, value: Any) -> None:
+        self._apply_arena_border(max(0.0, min(1.0, float(value))))
+
+    def _build_ui(self) -> None:
+        self._apply_arena_border(0.0)
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # Clean minimal top sandbox title bar (folder icon + 'Try it here' + subtle dots)
+        # Clean minimal top sandbox title bar (folder icon + 'Try SMOL here')
         title_bar = QFrame()
         title_bar.setObjectName("SandboxTitleBar")
         title_bar.setFixedHeight(40)
@@ -677,20 +785,12 @@ class InteractiveDonutArena(QFrame):
         )
         tb_lay.addWidget(folder_dot)
 
-        title_lbl = QLabel("Try it here")
-        title_lbl.setStyleSheet(
+        self.stage_title_lbl = QLabel("Try SMOL here")
+        self.stage_title_lbl.setStyleSheet(
             "QLabel { font-size: 13px; font-weight: 700; color: #e2e8f0; background: transparent; border: none; }"
         )
-        tb_lay.addWidget(title_lbl)
+        tb_lay.addWidget(self.stage_title_lbl)
         tb_lay.addStretch(1)
-
-        for _ in range(3):
-            dot = QFrame()
-            dot.setFixedSize(10, 10)
-            dot.setStyleSheet(
-                "QFrame { background-color: #32374c; border-radius: 5px; border: none; }"
-            )
-            tb_lay.addWidget(dot)
 
         root.addWidget(title_bar)
 
@@ -771,11 +871,11 @@ class InteractiveDonutArena(QFrame):
 
         stage_layout.addWidget(self.output_stack, 1)
 
-        # Minimal bottom hint bar (matching video_1.mp4 bottom-left hint)
+        # Minimal bottom hint bar
         hint_row = QHBoxLayout()
         hint_row.setSpacing(8)
 
-        self.hint_pill = QLabel("Drag")
+        self.hint_pill = QLabel("Tip")
         self.hint_pill.setStyleSheet(
             "QLabel {"
             "  background-color: #4f46e5;"
@@ -789,7 +889,7 @@ class InteractiveDonutArena(QFrame):
         )
         hint_row.addWidget(self.hint_pill)
 
-        self.hint_status = QLabel("a sample file to compress  ·  no Ctrl needed here")
+        self.hint_status = QLabel(f"Hold {self.trigger_label} + drag a file across the drop zone")
         self.hint_status.setStyleSheet(
             "QLabel { font-size: 12px; font-weight: 500; color: #94a3b8; background: transparent; border: none; }"
         )
@@ -798,11 +898,12 @@ class InteractiveDonutArena(QFrame):
 
         root.addWidget(self.sandbox_stage, 1)
 
-        # Embedded actual SMOL radial donut + top drag ghost layer
+        # Embedded actual SMOL radial donut (tutorial preset targets) + top drag ghost layer
         self.donut_overlay = DonutOverlay(
             trigger_key=self.trigger_key,
             size_scale=0.84,
             embedded=True,
+            tutorial_mode=True,
             parent=self.sandbox_stage,
         )
         self.donut_overlay.set_enable_sounds(False)
@@ -825,7 +926,7 @@ class InteractiveDonutArena(QFrame):
         self.sample_file = self.sample_tiles[format_key]
 
     def _reset_hint_idle(self) -> None:
-        self.hint_pill.setText("Drag")
+        self.hint_pill.setText("Tip")
         self.hint_pill.setStyleSheet(
             "QLabel {"
             "  background-color: #4f46e5;"
@@ -837,7 +938,7 @@ class InteractiveDonutArena(QFrame):
             "  border: none;"
             "}"
         )
-        self.hint_status.setText("a sample file to compress  ·  no Ctrl needed here")
+        self.hint_status.setText(f"Hold {self.trigger_label} + drag a file across the drop zone")
         self.hint_status.setStyleSheet(
             "QLabel { font-size: 12px; font-weight: 500; color: #94a3b8; background: transparent; border: none; }"
         )
@@ -1100,6 +1201,8 @@ class InteractiveDonutArena(QFrame):
         self.hint_status.setStyleSheet(
             "QLabel { font-size: 12px; font-weight: 600; color: #34d399; background: transparent; border: none; }"
         )
+        self._stage_flash_anim.stop()
+        self._stage_flash_anim.start()
         self._hint_reset_timer.start(2200)
         self.compression_completed.emit(result)
 
@@ -1165,12 +1268,20 @@ class InteractiveDonutArena(QFrame):
         )
         self._start_compression_sequence(self.current_format, override, immediate=immediate)
 
-    def reset_demo(self) -> None:
-        """Reset output chips and donut state."""
+    def stop_animations(self) -> None:
+        """Stop active tutorial timers and animations cleanly."""
         self._progress_timer.stop()
         self._hint_reset_timer.stop()
+        self._stage_flash_anim.stop()
+        self._apply_arena_border(0.0)
         self.drag_ghost.hide_ghost()
         self.donut_overlay.hide_overlay()
+        for tile in self.sample_tiles.values():
+            tile.stop_animations()
+
+    def reset_demo(self) -> None:
+        """Reset output chips and donut state."""
+        self.stop_animations()
         self.is_compressed = False
         self.last_result = {}
         self.output_items.clear()
@@ -1188,6 +1299,11 @@ class OnboardingView(QDialog):
     def __init__(self, config: Dict[str, Any], parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._config = deepcopy(config)
+        self._onboarding_completed = False
+        self._ambient_angle = 42.0
+        self._transition_anim: Optional[QPropertyAnimation] = None
+        self._transition_effect: Optional[QGraphicsOpacityEffect] = None
+        self._slide_anim: Optional[QVariantAnimation] = None
         load_brand_fonts()
         self.setWindowTitle("Welcome to SMOL")
         self.setObjectName("OnboardingView")
@@ -1196,8 +1312,130 @@ class OnboardingView(QDialog):
         app_inst = QApplication.instance()
         if app_inst is not None and not app_inst.windowIcon().isNull():
             self.setWindowIcon(app_inst.windowIcon())
+
+        self._ambient_timer = QTimer(self)
+        self._ambient_timer.setInterval(16)
+        self._ambient_timer.timeout.connect(self._on_ambient_tick)
+
         self._apply_dialog_styling()
         self._build_ui()
+        self._sync_ambient_timer()
+
+    @property
+    def is_completed(self) -> bool:
+        return self._onboarding_completed
+
+    def _on_ambient_tick(self) -> None:
+        if not self.isVisible():
+            return
+        self._ambient_angle = (self._ambient_angle + 0.9) % 360.0
+        idx = self.stack.currentIndex()
+        if idx == 0 and hasattr(self, "entry_donut"):
+            self.entry_donut.set_gradient_angle(self._ambient_angle)
+        elif idx == 2 and hasattr(self, "final_donut"):
+            self.final_donut.set_gradient_angle(self._ambient_angle)
+
+    def _sync_ambient_timer(self) -> None:
+        if self.isVisible() and self.stack.currentIndex() in (0, 2):
+            if not self._ambient_timer.isActive():
+                self._ambient_timer.start()
+        else:
+            self._ambient_timer.stop()
+
+    def _transition_to_page(self, index: int) -> None:
+        """Switch stack page immediately and run a smooth fade-in transition."""
+        if index != 1 and hasattr(self, "arena"):
+            self.arena.stop_animations()
+
+        if self._transition_anim is not None:
+            self._transition_anim.stop()
+        if self._transition_effect is not None:
+            self._transition_effect.setOpacity(1.0)
+            self._transition_effect.setEnabled(False)
+        if self._slide_anim is not None:
+            self._slide_anim.stop()
+
+        self.stack.setCurrentIndex(index)
+        self._sync_ambient_timer()
+
+        target_page = self.stack.widget(index)
+        if target_page is None:
+            return
+
+        # Keep Stage 1 free of persistent graphics effects so embedded DonutOverlay paints cleanly.
+        effect = target_page.graphicsEffect()
+        if not isinstance(effect, QGraphicsOpacityEffect):
+            effect = QGraphicsOpacityEffect(target_page)
+            target_page.setGraphicsEffect(effect)
+        effect.setEnabled(True)
+        effect.setOpacity(0.0)
+        self._transition_effect = effect
+
+        anim = QPropertyAnimation(effect, b"opacity", self)
+        anim.setDuration(230)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.finished.connect(lambda eff=effect: eff.setEnabled(False))
+        self._transition_anim = anim
+        anim.start()
+
+        # Subtle vertical entrance lift on Entry and Final pages
+        if index in (0, 2):
+            base_top = 48
+            layout = target_page.layout()
+            if layout is not None:
+                slide = QVariantAnimation(self)
+                slide.setDuration(240)
+                slide.setStartValue(14)
+                slide.setEndValue(0)
+                slide.setEasingCurve(QEasingCurve.OutCubic)
+
+                def _apply_offset(val: Any) -> None:
+                    off = int(val)
+                    layout.setContentsMargins(52, base_top + off, 52, 44 - off)
+
+                slide.valueChanged.connect(_apply_offset)
+                slide.finished.connect(lambda: layout.setContentsMargins(52, base_top, 52, 44))
+                self._slide_anim = slide
+                slide.start()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self._sync_ambient_timer()
+
+    def _stop_all_animations(self) -> None:
+        self._ambient_timer.stop()
+        if self._transition_anim is not None:
+            self._transition_anim.stop()
+        if self._transition_effect is not None:
+            self._transition_effect.setEnabled(False)
+        if self._slide_anim is not None:
+            self._slide_anim.stop()
+        if hasattr(self, "arena"):
+            self.arena.stop_animations()
+
+    def _complete_onboarding(self) -> None:
+        self._onboarding_completed = True
+        self._stop_all_animations()
+        self.accept()
+
+    def reject(self) -> None:  # type: ignore[override]
+        self._onboarding_completed = False
+        self._stop_all_animations()
+        super().reject()
+
+    def done(self, result: int) -> None:  # type: ignore[override]
+        if result != QDialog.Accepted:
+            self._onboarding_completed = False
+        self._stop_all_animations()
+        super().done(result)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # type: ignore[override]
+        self._onboarding_completed = False
+        self._stop_all_animations()
+        self.setResult(QDialog.Rejected)
+        super().closeEvent(event)
 
     def _apply_dialog_styling(self) -> None:
         self.setStyleSheet(
@@ -1319,6 +1557,7 @@ class OnboardingView(QDialog):
         btn_row.addStretch(1)
         self.get_started_btn = QPushButton("Get Started  →")
         self.get_started_btn.setObjectName("PrimaryButton")
+        self.get_started_btn.setAutoDefault(False)
         self.get_started_btn.setCursor(Qt.PointingHandCursor)
         self.get_started_btn.setStyleSheet(
             "QPushButton {"
@@ -1343,7 +1582,7 @@ class OnboardingView(QDialog):
         return page
 
     def _go_to_tutorial(self) -> None:
-        self.stack.setCurrentIndex(1)
+        self._transition_to_page(1)
 
     def _build_tutorial_page(self) -> QWidget:
         page = QWidget()
@@ -1362,6 +1601,7 @@ class OnboardingView(QDialog):
         footer.setSpacing(12)
 
         self.back_to_entry_btn = QPushButton("← Back")
+        self.back_to_entry_btn.setAutoDefault(False)
         self.back_to_entry_btn.setCursor(Qt.PointingHandCursor)
         self.back_to_entry_btn.setStyleSheet(
             "QPushButton {"
@@ -1382,6 +1622,7 @@ class OnboardingView(QDialog):
 
         self.tutorial_next_btn = QPushButton("Continue  →")
         self.tutorial_next_btn.setObjectName("PrimaryButton")
+        self.tutorial_next_btn.setAutoDefault(False)
         self.tutorial_next_btn.setCursor(Qt.PointingHandCursor)
         self.tutorial_next_btn.setStyleSheet(
             "QPushButton {"
@@ -1405,11 +1646,11 @@ class OnboardingView(QDialog):
 
     def _go_back_to_entry(self) -> None:
         self.arena.donut_overlay.hide_overlay()
-        self.stack.setCurrentIndex(0)
+        self._transition_to_page(0)
 
     def _go_to_final(self) -> None:
         self.arena.donut_overlay.hide_overlay()
-        self.stack.setCurrentIndex(2)
+        self._transition_to_page(2)
 
     def _build_final_page(self) -> QWidget:
         page = QWidget()
@@ -1422,8 +1663,8 @@ class OnboardingView(QDialog):
 
         badge_row = QHBoxLayout()
         badge_row.addStretch(1)
-        badge_icon = BrandDonutMark(size=72)
-        badge_row.addWidget(badge_icon)
+        self.final_donut = BrandDonutMark(size=72)
+        badge_row.addWidget(self.final_donut)
         badge_row.addStretch(1)
         layout.addLayout(badge_row)
 
@@ -1492,6 +1733,7 @@ class OnboardingView(QDialog):
         start_row.addStretch(1)
         self.start_btn = QPushButton("Start using SMOL  →")
         self.start_btn.setObjectName("PrimaryButton")
+        self.start_btn.setAutoDefault(False)
         self.start_btn.setCursor(Qt.PointingHandCursor)
         self.start_btn.setStyleSheet(
             "QPushButton {"
@@ -1507,7 +1749,7 @@ class OnboardingView(QDialog):
             "  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #059669, stop:1 #0891b2);"
             "}"
         )
-        self.start_btn.clicked.connect(self.accept)
+        self.start_btn.clicked.connect(self._complete_onboarding)
         start_row.addWidget(self.start_btn)
         start_row.addStretch(1)
         layout.addLayout(start_row)

@@ -5,20 +5,21 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "smol"
 version = "3.0.0"
-description = "Hold. Drag. Drop. SMOL. - A lightweight, local-first desktop file-compression utility."
+description = "Hold. Drag. Drop. Smol."
 readme = "README.md"
 requires-python = ">=3.8"
 authors = [
-    { name = "ajaycarlos", email = "ajaypulikkal940@gmail.com" }
-]
-maintainers = [
-    { name = "ajaycarlos", email = "ajaypulikkal940@gmail.com" }
+    { name = "ajaycarlos" }
 ]
 dependencies = [
     "PyQt5>=5.15.0",
     "Pillow>=9.0.0",
     "pynput>=1.7.0",
 ]
+
+[project.urls]
+Homepage = "https://ajaycarlos.is-a.dev"
+Repository = "https://github.com/ajaycarlos/smol-DnD-file-compressor"
 
 [project.scripts]
 smol = "smol.main:main"

@@ -85,10 +85,12 @@ Version: ${APP_VERSION}
 Section: utils
 Priority: optional
 Architecture: amd64
-Maintainer: ajaycarlos <ajaypulikkal940@gmail.com>
+Owner: ajaycarlos <ajaycarlos.is-a.dev>
+Maintainer: ajaycarlos <ajaycarlos.is-a.dev>
+Homepage: https://ajaycarlos.is-a.dev
 Depends: libc6, libgl1, libxkbcommon-x11-0, libxcb-xinerama0
 Recommends: ghostscript, ffmpeg
-Description: Hold. Drag. Drop. SMOL. — Local-first desktop file compressor
+Description: Hold. Drag. Drop. Smol.
  A lightweight, 100% offline desktop file-compression utility built around
  a floating radial donut target for images, PDFs, Office docs, media, and ZIPs.
 EOF

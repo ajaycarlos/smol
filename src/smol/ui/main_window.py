@@ -70,7 +70,12 @@ class BrandDonutMark(QWidget):
     def __init__(self, size: int = 34, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._size = max(20, int(size))
+        self._gradient_angle = 42.0
         self.setFixedSize(self._size, self._size)
+
+    def set_gradient_angle(self, angle: float) -> None:
+        self._gradient_angle = float(angle) % 360.0
+        self.update()
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         painter = QPainter(self)
@@ -98,7 +103,7 @@ class BrandDonutMark(QWidget):
         painter.setBrush(Qt.NoBrush)
         painter.drawEllipse(ring_rect)
 
-        grad = QConicalGradient(QPointF(cx, cy), 42.0)
+        grad = QConicalGradient(QPointF(cx, cy), self._gradient_angle)
         grad.setColorAt(0.00, QColor("#6366f1"))
         grad.setColorAt(0.50, QColor("#38bdf8"))
         grad.setColorAt(1.00, QColor("#6366f1"))
@@ -913,6 +918,10 @@ class MainWindow(QMainWindow):
         )
         desc.setWordWrap(True)
         about_col.addWidget(desc)
+
+        owner_lbl = QLabel("Owner: ajaycarlos · ajaycarlos.is-a.dev")
+        owner_lbl.setObjectName("SubtitleLabel")
+        about_col.addWidget(owner_lbl)
         about_row.addLayout(about_col, 1)
         root.addWidget(about_card)
 

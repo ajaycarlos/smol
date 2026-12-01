@@ -102,7 +102,7 @@ cat > "$APPDIR/usr/share/metainfo/smol.appdata.xml" <<EOF
 <component type="desktop-application">
   <id>smol</id>
   <name>SMOL</name>
-  <summary>Hold. Drag. Drop. SMOL. — Local-first desktop file compressor</summary>
+  <summary>Hold. Drag. Drop. Smol.</summary>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT</project_license>
   <developer_name>ajaycarlos</developer_name>
@@ -110,7 +110,7 @@ cat > "$APPDIR/usr/share/metainfo/smol.appdata.xml" <<EOF
     <p>A lightweight, 100% offline desktop file-compression utility built around
     a floating radial donut target for images, PDFs, Office docs, media, and ZIPs.</p>
   </description>
-  <url type="homepage">https://github.com/ajaycarlos/smol-DnD-file-compressor</url>
+  <url type="homepage">https://ajaycarlos.is-a.dev</url>
   <provides>
     <binary>smol</binary>
   </provides>

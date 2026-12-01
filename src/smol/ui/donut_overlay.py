@@ -201,6 +201,23 @@ DEFAULT_MEDIA_RADIAL_SEGMENTS: List[RadialSegment] = [
     ),
 ]
 
+TUTORIAL_IMAGE_RADIAL_SEGMENTS: List[RadialSegment] = [
+    RadialSegment("50KB", "50 KB", CompressionMode.TARGET_SIZE, 50 * KB_BYTES, "_50KB"),
+    RadialSegment("100KB", "100 KB", CompressionMode.TARGET_SIZE, 100 * KB_BYTES, "_100KB"),
+    RadialSegment("200KB", "200 KB", CompressionMode.TARGET_SIZE, 200 * KB_BYTES, "_200KB"),
+    RadialSegment("500KB", "500 KB", CompressionMode.TARGET_SIZE, 500 * KB_BYTES, "_500KB"),
+    RadialSegment("1MB", "1 MB", CompressionMode.TARGET_SIZE, MB_BYTES, "_1MB"),
+]
+
+TUTORIAL_MEDIA_RADIAL_SEGMENTS: List[RadialSegment] = [
+    RadialSegment("5MB", "5 MB", CompressionMode.TARGET_SIZE, 5 * MB_BYTES, "_5MB"),
+    RadialSegment("10MB", "10 MB", CompressionMode.TARGET_SIZE, 10 * MB_BYTES, "_10MB"),
+    RadialSegment("16MB", "16 MB", CompressionMode.TARGET_SIZE, 16 * MB_BYTES, "_16MB"),
+    RadialSegment("25MB", "25 MB", CompressionMode.TARGET_SIZE, 25 * MB_BYTES, "_25MB"),
+    RadialSegment("50MB", "50 MB", CompressionMode.TARGET_SIZE, 50 * MB_BYTES, "_50MB"),
+    RadialSegment("500KB", "500 KB", CompressionMode.TARGET_SIZE, 500 * KB_BYTES, "_500KB"),
+]
+
 DEFAULT_RADIAL_SEGMENTS: List[RadialSegment] = DEFAULT_IMAGE_RADIAL_SEGMENTS
 
 
@@ -328,6 +345,7 @@ class DonutOverlay(QWidget):
         trigger_key_pressed_provider: Optional[Callable[[], bool]] = None,
         size_scale: float = DEFAULT_DONUT_SCALE,
         embedded: bool = False,
+        tutorial_mode: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -337,6 +355,7 @@ class DonutOverlay(QWidget):
         self._trigger_key_pressed_provider = trigger_key_pressed_provider
         self._size_scale: float = self._clamp_size_scale(size_scale)
         self._embedded: bool = bool(embedded)
+        self._tutorial_mode: bool = bool(tutorial_mode)
         self._embedded_opacity: float = 1.0
 
         if self._embedded:
@@ -409,7 +428,7 @@ class DonutOverlay(QWidget):
         self._custom_configured: bool = False
 
         # Radial target-size ring state
-        self._segments: List[RadialSegment] = list(DEFAULT_RADIAL_SEGMENTS)
+        self._segments: List[RadialSegment] = self._segments_for_category("image")
         self._branch_segments: List[RadialSegment] = self._build_branch_segments()
         self._radial_progress: float = 0.0
         self._branch_progress: float = 0.0
@@ -807,16 +826,27 @@ class DonutOverlay(QWidget):
         if self._enable_sounds and self._snap_sound_effect is None:
             self._init_sound_effect()
 
+    def _segments_for_category(self, category: Optional[str]) -> List[RadialSegment]:
+        clean_cat = "media" if category == "media" else "image"
+        if self._tutorial_mode:
+            return list(
+                TUTORIAL_MEDIA_RADIAL_SEGMENTS
+                if clean_cat == "media"
+                else TUTORIAL_IMAGE_RADIAL_SEGMENTS
+            )
+        return list(
+            DEFAULT_MEDIA_RADIAL_SEGMENTS
+            if clean_cat == "media"
+            else DEFAULT_IMAGE_RADIAL_SEGMENTS
+        )
+
     def set_file_category(self, category: Optional[str]) -> None:
         """Switch petal presets adaptively: 'media' (audio/video) vs 'image' (images/PDFs/docs)."""
         clean_cat = "media" if category == "media" else "image"
         if clean_cat == getattr(self, "_hover_file_category", None):
             return
         self._hover_file_category = clean_cat
-        if clean_cat == "media":
-            self._segments = list(DEFAULT_MEDIA_RADIAL_SEGMENTS)
-        else:
-            self._segments = list(DEFAULT_IMAGE_RADIAL_SEGMENTS)
+        self._segments = self._segments_for_category(clean_cat)
         self._segment_hover_weights = [0.0] * len(self._segments)
         self._branch_segments = self._build_branch_segments()
         self._branch_hover_weights = [0.0] * len(self._branch_segments)

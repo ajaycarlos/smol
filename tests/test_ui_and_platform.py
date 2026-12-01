@@ -319,6 +319,9 @@ class TestUIAndPlatform(unittest.TestCase):
         onboarding.get_started_btn.click()
         self.assertEqual(onboarding.current_page_index, 1)
         arena = onboarding.arena
+        self.assertEqual(arena.stage_title_lbl.text(), "Try SMOL here")
+        self.assertNotIn("no ctrl needed", arena.hint_status.text().lower())
+        self.assertNotEqual(arena.hint_status.text().strip().lower(), "hold ctrl and drag onto the stage")
         self.assertEqual(set(arena.sample_tiles.keys()), {"image", "pdf", "video", "archive"})
         self.assertEqual(arena.sample_tiles["image"].filename, "photo.jpg")
         self.assertEqual(arena.sample_tiles["pdf"].filename, "report.pdf")
@@ -328,6 +331,11 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(arena.donut_overlay.state, DonutState.IDLE)
         self.assertIs(arena.output_stack.currentWidget(), arena.empty_output_lbl)
 
+        # Tutorial targets exclude Smallest / Custom and include 500 KB
+        img_labels = [s.label for s in arena.donut_overlay.segments]
+        self.assertIn("500 KB", img_labels)
+        self.assertNotIn("Smallest / Custom", img_labels)
+
         # Simulate drop on radial target (200 KB)
         onboarding.simulate_tutorial_drop("200 KB")
         self.assertTrue(arena.is_compressed)
@@ -336,6 +344,12 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(arena.last_result["output_name"], "photo_200KB.jpg")
         self.assertEqual(arena.donut_overlay.state, DonutState.SUCCESS)
         self.assertEqual(arena.donut_overlay._status_title, "")
+
+        # Compressed chip displays only format badge and filename (no size/percentage stats)
+        from PyQt5.QtWidgets import QLabel
+        chip = arena.output_flow.itemAt(0).widget()
+        chip_texts = [lbl.text() for lbl in chip.findChildren(QLabel)]
+        self.assertEqual(chip_texts, ["JPG", "photo_200KB.jpg"])
 
         # Transition to Stage 2: Final Completion Screen
         onboarding.tutorial_next_btn.click()
@@ -381,12 +395,15 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(arena.hint_pill.text(), "Cancelled")
         self.assertEqual(arena.output_flow.count(), 0)
 
-        # 3. Dragging video tile switches to media petals (5 MB, 10 MB, ...)
+        # 3. Dragging video tile switches to media petals (5 MB, 10 MB, ..., 500 KB) without Smallest / Custom
         vid_tile = arena.sample_tiles["video"]
         vid_start = QPointF(vid_tile.mapTo(arena.sandbox_stage, vid_tile.rect().center()))
         arena._on_tile_drag_started("video", vid_start)
-        self.assertEqual(arena.donut_overlay.segments[0].label, "5 MB")
-        self.assertEqual(arena.donut_overlay.segments[1].label, "10 MB")
+        media_labels = [s.label for s in arena.donut_overlay.segments]
+        self.assertEqual(media_labels[0], "5 MB")
+        self.assertEqual(media_labels[1], "10 MB")
+        self.assertIn("500 KB", media_labels)
+        self.assertNotIn("Smallest / Custom", media_labels)
 
         # Hover over 10 MB petal (index 1) and drop
         primaries, _, _ = arena.donut_overlay._compute_petal_geometries()
@@ -2307,6 +2324,91 @@ class TestUIAndPlatform(unittest.TestCase):
             p = get_asset_path(*rel)
             self.assertTrue(p.is_file(), f"Missing asset: {p}")
 
+        controller.stop()
+
+    def test_first_run_onboarding_gates_live_donut_and_early_close_does_not_launch(self) -> None:
+        cfg_path = self.root / "first_run_gate.json"
+        store = ConfigStore(cfg_path)
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=True)
+        self.addCleanup(controller.stop)
+
+        # Before onboarding completes: service inactive, listener stopped, tray hidden, donut gated off
+        self.assertFalse(controller.is_service_active)
+        self.assertFalse(controller.key_listener.is_available)
+        self.assertIsNone(controller.tray_icon)
+        self.assertFalse(controller.main_window.isVisible())
+
+        controller._on_hold_started()
+        controller.toggle_donut_manual()
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+        self.assertFalse(controller.donut.isVisible())
+        self.assertFalse(controller.compress_clipboard_image())
+
+        # Close Get Started early without clicking "Start using SMOL"
+        def _close_early() -> None:
+            dlg = controller._active_onboarding
+            if dlg is not None:
+                # Confirm gating still holds while dialog is open
+                controller._on_hold_started()
+                controller.toggle_donut_manual()
+                self.assertEqual(controller.donut.state, DonutState.IDLE)
+                self.assertFalse(controller.donut.isVisible())
+                controller.activate_existing_instance()
+                self.assertFalse(controller.main_window.isVisible())
+                dlg.close()
+            else:
+                QTimer.singleShot(20, _close_early)
+
+        QTimer.singleShot(20, _close_early)
+        with patch.object(self.app, "quit") as mock_quit:
+            controller.open_onboarding()
+
+        # Closing early must NOT mark first_run_completed or launch main window / live service
+        mock_quit.assert_called_once()
+        self.assertFalse(controller.config.get("first_run_completed", False))
+        self.assertFalse(store.load().get("first_run_completed", False))
+        self.assertFalse(controller.is_service_active)
+        self.assertFalse(controller.main_window.isVisible())
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+
+    def test_completing_onboarding_activates_live_donut_and_service(self) -> None:
+        cfg_path = self.root / "complete_onboarding.json"
+        store = ConfigStore(cfg_path)
+        controller = AppController(self.app, config_store=store)
+        controller.start(show_window=True)
+        self.addCleanup(controller.stop)
+
+        self.assertFalse(controller.is_service_active)
+
+        def _finish_onboarding() -> None:
+            dlg = controller._active_onboarding
+            if dlg is not None:
+                dlg.get_started_btn.click()
+                self.assertEqual(dlg.current_page_index, 1)
+                # Still gated while on tutorial stage
+                controller._on_hold_started()
+                self.assertEqual(controller.donut.state, DonutState.IDLE)
+                dlg.tutorial_next_btn.click()
+                self.assertEqual(dlg.current_page_index, 2)
+                dlg.start_btn.click()
+            else:
+                QTimer.singleShot(20, _finish_onboarding)
+
+        QTimer.singleShot(20, _finish_onboarding)
+        controller.open_onboarding()
+
+        # After clicking "Start using SMOL": persisted, service active, main window visible, donut works
+        self.assertTrue(controller.config.get("first_run_completed", False))
+        self.assertTrue(store.load().get("first_run_completed", False))
+        self.assertTrue(controller.is_service_active)
+        self.assertTrue(controller.main_window.isVisible())
+
+        controller._on_hold_started()
+        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        self.assertTrue(controller.donut.isVisible())
+        self.assertEqual([w.key for w in controller.donut.action_wings], ["settings", "hide", "quit"])
+        self.assertEqual(controller.donut.segments[-1].key, "smallest_custom")
         controller.stop()
 
 
