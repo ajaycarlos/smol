@@ -1,6 +1,6 @@
 # Maintainer: ajaycarlos <ajaypulikkal940@gmail.com>
 pkgname=smol-bin
-pkgver=2.5.0
+pkgver=3.0.0
 pkgrel=1
 pkgdesc="Offline drag-and-drop file compressor with signature radial donut target selector"
 arch=('x86_64')

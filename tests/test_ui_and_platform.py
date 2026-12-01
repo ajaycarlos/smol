@@ -315,19 +315,27 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertIsNotNone(onboarding.entry_donut)
         self.assertIsNotNone(onboarding.entry_wordmark)
 
-        # Transition to Stage 1: Interactive Tutorial
+        # Transition to Stage 1: Clean Interactive Sandbox Tutorial
         onboarding.get_started_btn.click()
         self.assertEqual(onboarding.current_page_index, 1)
-        self.assertEqual(onboarding.arena.sample_file.filename, "presentation_hero.jpg")
-        self.assertFalse(onboarding.arena.is_compressed)
-        self.assertIs(onboarding.arena.bottom_stack.currentWidget(), onboarding.arena.waiting_card)
+        arena = onboarding.arena
+        self.assertEqual(set(arena.sample_tiles.keys()), {"image", "pdf", "video", "archive"})
+        self.assertEqual(arena.sample_tiles["image"].filename, "photo.jpg")
+        self.assertEqual(arena.sample_tiles["pdf"].filename, "report.pdf")
+        self.assertEqual(arena.sample_tiles["video"].filename, "clip.mp4")
+        self.assertEqual(arena.sample_tiles["archive"].filename, "bundle.zip")
+        self.assertFalse(arena.is_compressed)
+        self.assertEqual(arena.donut_overlay.state, DonutState.IDLE)
+        self.assertIs(arena.output_stack.currentWidget(), arena.empty_output_lbl)
 
         # Simulate drop on radial target (200 KB)
         onboarding.simulate_tutorial_drop("200 KB")
-        self.assertTrue(onboarding.arena.is_compressed)
-        self.assertIs(onboarding.arena.bottom_stack.currentWidget(), onboarding.arena.result_card)
-        self.assertEqual(onboarding.arena.last_result["output_name"], "presentation_hero_200kb.jpg")
-        self.assertEqual(onboarding.arena.last_result["reduction"], "-95.6%")
+        self.assertTrue(arena.is_compressed)
+        self.assertIs(arena.output_stack.currentWidget(), arena.output_scroll)
+        self.assertEqual(arena.output_flow.count(), 1)
+        self.assertEqual(arena.last_result["output_name"], "photo_200KB.jpg")
+        self.assertEqual(arena.donut_overlay.state, DonutState.SUCCESS)
+        self.assertEqual(arena.donut_overlay._status_title, "")
 
         # Transition to Stage 2: Final Completion Screen
         onboarding.tutorial_next_btn.click()
@@ -339,63 +347,89 @@ class TestUIAndPlatform(unittest.TestCase):
         completed_cfg = onboarding.updated_config()
         self.assertTrue(completed_cfg["first_run_completed"])
 
-    def test_onboarding_tutorial_no_ctrl_required_formats_and_autodemo(self) -> None:
+    def test_onboarding_tutorial_drag_donut_hover_progress_checkmark_and_cancel(self) -> None:
         store = ConfigStore(self.root / "config.json")
         cfg = store.load()
 
         onboarding = OnboardingView(cfg)
+        onboarding.show()
         self.addCleanup(onboarding.close)
+        self.app.processEvents()
 
         onboarding.get_started_btn.click()
+        self.app.processEvents()
         arena = onboarding.arena
 
-        # 1. No Ctrl required: drag_started activates the radial donut directly
-        arena._on_drag_started()
-        self.assertTrue(arena.donut_canvas.is_active)
-        self.assertIn("active", arena.hint_status.text().lower())
-        self.assertIn("38bdf8", arena.donut_box.styleSheet().lower())
+        # 1. Dragging image tile without Ctrl opens SMOL's actual radial donut
+        img_tile = arena.sample_tiles["image"]
+        start_pt = QPointF(img_tile.mapTo(arena.sandbox_stage, img_tile.rect().center()))
+        arena._on_tile_drag_started("image", start_pt)
+        self.assertEqual(arena.donut_overlay.state, DonutState.HOVER_READY)
+        self.assertTrue(arena.donut_overlay.isVisible())
+        self.assertEqual(arena.donut_overlay.segments[0].label, "50 KB")
+        self.assertEqual(arena.donut_overlay.segments[2].label, "200 KB")
 
-        # 2. Format switching across Image, PDF, Video, Archive
+        # 2. Releasing in center cancels cleanly without adding an output chip
+        center_in_stage = QPointF(
+            arena.donut_overlay.x() + arena.donut_overlay.width() / 2.0,
+            arena.donut_overlay.y() + arena.donut_overlay.height() / 2.0,
+        )
+        arena._on_tile_drag_moved("image", center_in_stage)
+        self.assertTrue(arena.donut_overlay.center_cancel_hovered)
+        arena._on_tile_drag_finished("image", center_in_stage)
+        self.assertEqual(arena.donut_overlay.state, DonutState.IDLE)
+        self.assertEqual(arena.hint_pill.text(), "Cancelled")
+        self.assertEqual(arena.output_flow.count(), 0)
+
+        # 3. Dragging video tile switches to media petals (5 MB, 10 MB, ...)
+        vid_tile = arena.sample_tiles["video"]
+        vid_start = QPointF(vid_tile.mapTo(arena.sandbox_stage, vid_tile.rect().center()))
+        arena._on_tile_drag_started("video", vid_start)
+        self.assertEqual(arena.donut_overlay.segments[0].label, "5 MB")
+        self.assertEqual(arena.donut_overlay.segments[1].label, "10 MB")
+
+        # Hover over 10 MB petal (index 1) and drop
+        primaries, _, _ = arena.donut_overlay._compute_petal_geometries()
+        g1 = primaries[1]
+        mid_rad = math.radians(g1.mid_cw_deg - 90.0)
+        r_mid = (g1.r_in + g1.r_out) * 0.5
+        cx = arena.donut_overlay.width() / 2.0
+        cy = arena.donut_overlay.height() / 2.0
+        target_stage_pt = QPointF(
+            arena.donut_overlay.x() + cx + r_mid * math.cos(mid_rad),
+            arena.donut_overlay.y() + cy + r_mid * math.sin(mid_rad),
+        )
+        arena._on_tile_drag_moved("video", target_stage_pt)
+        self.assertIsNotNone(arena.donut_overlay.hovered_segment)
+        self.assertEqual(arena.donut_overlay.hovered_segment.label, "10 MB")  # type: ignore[union-attr]
+
+        arena._on_tile_drag_finished("video", target_stage_pt)
+        self.assertEqual(arena.donut_overlay.state, DonutState.COMPRESSING)
+
+        # Advance progress ticks to 100% -> transitions to green checkmark SUCCESS state
+        while arena._progress_timer.isActive():
+            arena._on_progress_tick()
+        self.assertEqual(arena.donut_overlay.state, DonutState.SUCCESS)
+        self.assertEqual(arena.donut_overlay._status_title, "")
+        self.assertEqual(arena.last_result["output_name"], "clip_10MB.mp4")
+        self.assertIn("-80", arena.last_result["reduction"])
+        self.assertEqual(arena.output_flow.count(), 1)
+
+        # 4. PDF & Archive drops append additional output chips
         arena.select_format("pdf")
-        self.assertEqual(arena.sample_file.filename, "quarterly_report.pdf")
-        self.assertEqual(arena.donut_canvas.targets[0][0], "500 KB")
-        self.assertEqual(arena.donut_canvas.targets[1][0], "1 MB")
-
-        # Simulate drop on PDF
         onboarding.simulate_tutorial_drop("500 KB")
-        self.assertTrue(arena.is_compressed)
-        self.assertEqual(arena.last_result["output_name"], "quarterly_report_500kb.pdf")
-        self.assertEqual(arena.orig_name_lbl.text(), "quarterly_report.pdf")
-        self.assertEqual(arena.comp_name_lbl.text(), "quarterly_report_500kb.pdf")
-        self.assertIn("488.0 KB", arena.comp_size_lbl.text())
-
-        # 3. Reset demo to try another sample
-        arena.reset_btn.click()
-        self.assertFalse(arena.is_compressed)
-        self.assertIs(arena.bottom_stack.currentWidget(), arena.waiting_card)
-
-        # 4. Video and Archive format tests
-        arena.select_format("video")
-        self.assertEqual(arena.sample_file.filename, "product_demo.mp4")
-        self.assertEqual(arena.donut_canvas.targets[0][0], "10 MB")
-        onboarding.simulate_tutorial_drop("10 MB")
-        self.assertEqual(arena.last_result["output_name"], "product_demo_10mb.mp4")
-        self.assertEqual(arena.last_result["reduction"], "-80.6%")
+        self.assertEqual(arena.last_result["output_name"], "report_500KB.pdf")
 
         arena.select_format("archive")
-        self.assertEqual(arena.sample_file.filename, "project_bundle.zip")
-        self.assertEqual(arena.donut_canvas.targets[0][0], "10 MB")
+        onboarding.simulate_tutorial_drop("500 KB")
+        self.assertEqual(arena.last_result["output_name"], "bundle_500KB.zip")
+        self.assertEqual(arena.output_flow.count(), 3)
 
-        # 5. Auto-demo progression through drag -> hover -> drop -> compressed result
-        arena.play_auto_demo()
-        self.assertTrue(arena.is_demo_running)
-        arena._on_auto_demo_tick()
-        self.assertTrue(arena.donut_canvas.is_active)
-        self.assertIn("dragging", arena.hint_status.text().lower())
-        while arena.is_demo_running:
-            arena._on_auto_demo_tick()
-        self.assertTrue(arena.is_compressed)
-        self.assertIs(arena.bottom_stack.currentWidget(), arena.result_card)
+        # 5. Reset clears chips back to placeholder state
+        arena.reset_demo()
+        self.assertFalse(arena.is_compressed)
+        self.assertEqual(arena.output_flow.count(), 0)
+        self.assertIs(arena.output_stack.currentWidget(), arena.empty_output_lbl)
 
     def test_app_controller_startup_key_only_does_not_show_donut(self) -> None:
         store = ConfigStore(self.root / "config.json")

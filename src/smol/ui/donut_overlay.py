@@ -327,6 +327,7 @@ class DonutOverlay(QWidget):
         trigger_key: str = "ctrl",
         trigger_key_pressed_provider: Optional[Callable[[], bool]] = None,
         size_scale: float = DEFAULT_DONUT_SCALE,
+        embedded: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -335,16 +336,23 @@ class DonutOverlay(QWidget):
         self._trigger_key = str(trigger_key or "ctrl").strip().lower()
         self._trigger_key_pressed_provider = trigger_key_pressed_provider
         self._size_scale: float = self._clamp_size_scale(size_scale)
+        self._embedded: bool = bool(embedded)
+        self._embedded_opacity: float = 1.0
 
-        self.setWindowFlags(
-            Qt.FramelessWindowHint
-            | Qt.WindowStaysOnTopHint
-            | Qt.Tool
-            | Qt.WindowDoesNotAcceptFocus
-        )
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.setAcceptDrops(True)
+        if self._embedded:
+            self.setWindowFlags(Qt.Widget)
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
+            self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        else:
+            self.setWindowFlags(
+                Qt.FramelessWindowHint
+                | Qt.WindowStaysOnTopHint
+                | Qt.Tool
+                | Qt.WindowDoesNotAcceptFocus
+            )
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
+            self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setAcceptDrops(not self._embedded)
         self.setMouseTracking(True)
         canvas_px = self._canvas_size_px()
         self.setFixedSize(canvas_px, canvas_px)
@@ -481,6 +489,19 @@ class DonutOverlay(QWidget):
         self._update_hit_mask()
         self.update()
 
+    def _set_overlay_opacity(self, value: float) -> None:
+        clamped = max(0.0, min(1.0, float(value)))
+        if self._embedded:
+            self._embedded_opacity = clamped
+            self.update()
+        else:
+            self.setWindowOpacity(clamped)
+
+    def _get_overlay_opacity(self) -> float:
+        if self._embedded:
+            return self._embedded_opacity
+        return float(self.windowOpacity())
+
     @pyqtProperty(float)
     def appearProgress(self) -> float:
         return self._appear_progress
@@ -489,7 +510,7 @@ class DonutOverlay(QWidget):
     def appearProgress(self, value: float) -> None:
         self._appear_progress = max(0.0, float(value))
         self._scale_current = 0.72 + (0.28 * self._appear_progress)
-        self.setWindowOpacity(max(0.0, min(1.0, self._appear_progress * 1.25)))
+        self._set_overlay_opacity(max(0.0, min(1.0, self._appear_progress * 1.25)))
         self.update()
 
     @pyqtProperty(float)
@@ -501,7 +522,7 @@ class DonutOverlay(QWidget):
         v = max(0.0, min(1.0, float(value)))
         self._appear_progress = v
         self._scale_current = 0.78 + (0.22 * v)
-        self.setWindowOpacity(v)
+        self._set_overlay_opacity(v)
         self.update()
 
     @staticmethod
@@ -943,7 +964,7 @@ class DonutOverlay(QWidget):
         self._appear_anim.setEasingCurve(curve)
         self._appear_anim.setStartValue(0.0)
         self._appear_anim.setEndValue(1.0)
-        self.setWindowOpacity(0.0)
+        self._set_overlay_opacity(0.0)
         self._appear_anim.start()
 
     def _on_outcome_timer_expired(self) -> None:
@@ -997,7 +1018,7 @@ class DonutOverlay(QWidget):
         self.collapse_action_wings()
         self._dismiss_anim.stop()
         self._dismiss_anim.setEasingCurve(QEasingCurve.InCubic)
-        self._dismiss_anim.setStartValue(max(0.05, min(1.0, self.windowOpacity())))
+        self._dismiss_anim.setStartValue(max(0.05, min(1.0, self._get_overlay_opacity())))
         self._dismiss_anim.setEndValue(0.0)
         self._dismiss_anim.start()
 
@@ -1065,10 +1086,10 @@ class DonutOverlay(QWidget):
                 self.raise_()
                 self._start_appear_animation()
             else:
-                self.setWindowOpacity(1.0)
+                self._set_overlay_opacity(1.0)
                 self.raise_()
         else:
-            self.setWindowOpacity(1.0)
+            self._set_overlay_opacity(1.0)
             self._update_hit_mask(force=True)
         self._last_tick_time = time.monotonic()
         if not self._anim_timer.isActive():
@@ -1083,7 +1104,7 @@ class DonutOverlay(QWidget):
         self._dismissing = False
         self._dismiss_anim.stop()
         self._appear_anim.stop()
-        self.setWindowOpacity(1.0)
+        self._set_overlay_opacity(1.0)
         self._hide_timer.stop()
         self._drag_active = False
         self._awaiting_custom_input = False
@@ -1141,7 +1162,7 @@ class DonutOverlay(QWidget):
         self._dismissing = False
         self._dismiss_anim.stop()
         self._appear_anim.stop()
-        self.setWindowOpacity(1.0)
+        self._set_overlay_opacity(1.0)
         self._state = state
         self._drag_active = False
         self._awaiting_custom_input = False
@@ -1234,8 +1255,9 @@ class DonutOverlay(QWidget):
         self._core_offset_x = 0.0
         self._core_offset_y = 0.0
         self._last_mask_signature = None
-        self.clearMask()
-        self.setWindowOpacity(1.0)
+        if not self._embedded:
+            self.clearMask()
+        self._set_overlay_opacity(1.0)
         self.hide()
         if was_visible:
             self.visibility_changed.emit(False)
@@ -1639,6 +1661,8 @@ class DonutOverlay(QWidget):
 
     def _update_hit_mask(self, force: bool = False) -> None:
         """Keep transparent areas outside the active donut/wings strictly click-through."""
+        if self._embedded:
+            return
         if self._state == DonutState.IDLE:
             if self._last_mask_signature is not None or force:
                 self._last_mask_signature = None
@@ -1943,8 +1967,13 @@ class DonutOverlay(QWidget):
         self._custom_dialog = dlg
         if self.isVisible():
             cx, cy = self._core_center()
-            wx = self._pos_x if self._pos_x is not None else float(self.x())
-            wy = self._pos_y if self._pos_y is not None else float(self.y())
+            if self._embedded:
+                g_top_left = self.mapToGlobal(QPoint(0, 0))
+                wx = float(g_top_left.x())
+                wy = float(g_top_left.y())
+            else:
+                wx = self._pos_x if self._pos_x is not None else float(self.x())
+                wy = self._pos_y if self._pos_y is not None else float(self.y())
             hint_sz = dlg.sizeHint()
             dx = int(round(wx + cx - hint_sz.width() / 2.0))
             dy = int(round(wy + cy - hint_sz.height() / 2.0))
@@ -2421,7 +2450,7 @@ class DonutOverlay(QWidget):
 
         self._dismissing = False
         self._dismiss_anim.stop()
-        self.setWindowOpacity(1.0)
+        self._set_overlay_opacity(1.0)
         self._hide_timer.stop()
         self._clear_core_drag_state()
         self._clear_reposition_state()
@@ -2639,12 +2668,51 @@ class DonutOverlay(QWidget):
 
     def _snap_to_cursor(self, initial: bool = True) -> None:
         """Anchor the donut once at the exact instant cursor point (clamped to screen)."""
+        if self._embedded:
+            return
         tx, ty = self._target_window_origin()
         self._pos_x = tx
         self._pos_y = ty
         self._core_offset_x = 0.0
         self._core_offset_y = 0.0
         self.move(int(round(self._pos_x)), int(round(self._pos_y)))
+
+    def summon_embedded(
+        self,
+        center_x: float,
+        center_y: float,
+        bounds_w: float,
+        bounds_h: float,
+        file_size: Optional[int] = None,
+        category: Optional[str] = None,
+    ) -> None:
+        """Summon and expand the donut embedded inside a parent sandbox widget."""
+        half = self.width() / 2.0
+        wx = float(center_x) - half
+        wy = float(center_y) - half
+        self._pos_x = wx
+        self._pos_y = wy
+        self._core_offset_x = 0.0
+        self._core_offset_y = 0.0
+        self._simulated_rooms = (
+            max(0.0, float(center_x) - 8.0),
+            max(0.0, float(bounds_w) - float(center_x) - 8.0),
+            max(0.0, float(center_y) - 8.0),
+            max(0.0, float(bounds_h) - float(center_y) - 8.0),
+        )
+        self.move(int(round(wx)), int(round(wy)))
+        self.set_file_category(category)
+        self._hover_file_size = file_size
+        self._hover_count = 1
+        self._modifier_action = None
+        self.summon(manual_pinned=False)
+        self._drag_active = True
+        self._state = DonutState.HOVER_READY
+        self._scale_target = 1.08
+        self.expand_radial_ring()
+        self._refresh_hover_labels()
+        self.raise_()
+        self.update()
 
     def _on_tick(self) -> None:
         now = time.monotonic()
@@ -3339,6 +3407,8 @@ class DonutOverlay(QWidget):
         painter.drawEllipse(QPointF(cx, cy), halo_radius, halo_radius)
 
         inner_radius = max(12.0, base_radius - ring_thickness * 0.45)
+        if self._embedded:
+            center_bg.setAlpha(255)
         painter.setBrush(center_bg)
         painter.drawEllipse(QPointF(cx, cy), inner_radius, inner_radius)
 
@@ -3430,5 +3500,7 @@ class DonutOverlay(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
+        if self._embedded and self._embedded_opacity < 0.999:
+            painter.setOpacity(max(0.0, min(1.0, self._embedded_opacity)))
         cx, cy = self._core_center()
-        self.render_overlay_contents(painter, cx, cy, include_hit_backing=True)
+        self.render_overlay_contents(painter, cx, cy, include_hit_backing=not self._embedded)

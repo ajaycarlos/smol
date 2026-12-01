@@ -104,6 +104,37 @@ class TestDonutUpgrades(unittest.TestCase):
             self.assertEqual(source.read_text(encoding="utf-8"), "sample content")
             self.assertFalse(manager.can_undo)
 
+    def test_embedded_donut_overlay_mode(self) -> None:
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtWidgets import QWidget
+
+        host = QWidget()
+        host.resize(600, 420)
+        host.show()
+        self.addCleanup(host.close)
+        donut = DonutOverlay(size_scale=0.84, embedded=True, parent=host)
+        self.assertEqual(donut.windowFlags() & Qt.WindowType_Mask, Qt.Widget)
+        self.assertTrue(donut.testAttribute(Qt.WA_TransparentForMouseEvents))
+
+        donut.summon_embedded(220.0, 140.0, 600.0, 420.0, file_size=4_200_000, category="image")
+        self.assertEqual(donut.state, DonutState.HOVER_READY)
+        self.assertTrue(donut.isVisible())
+        self.assertIsNotNone(donut._simulated_rooms)
+
+        donut._set_overlay_opacity(0.6)
+        self.assertAlmostEqual(donut._get_overlay_opacity(), 0.6, places=2)
+
+        donut.set_compressing(55, "200 KB")
+        self.assertEqual(donut.state, DonutState.COMPRESSING)
+
+        donut.show_outcome(DonutState.SUCCESS, "", "", auto_hide_ms=0)
+        self.assertEqual(donut.state, DonutState.SUCCESS)
+        self.assertEqual(donut._status_title, "")
+
+        donut.hide_overlay()
+        self.assertEqual(donut.state, DonutState.IDLE)
+        self.assertFalse(donut.isVisible())
+
 
 if __name__ == "__main__":
     unittest.main()

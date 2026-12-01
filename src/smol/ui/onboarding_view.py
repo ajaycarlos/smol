@@ -1,31 +1,29 @@
 """Guided 'Get Started' first-run onboarding view and interactive drag/drop tutorial.
 
-Provides a clean, cohesive, high-contrast 3-stage first launch experience before
-exposing the full workspace:
+Provides a clean, high-contrast 3-stage first launch experience:
   Stage 0: Brand entry screen (Donut mark, SMOL wordmark, concise value prop,
            'Get Started' primary action).
-  Stage 1: Interactive Donut Tutorial:
-           - Automated sample demo showing a file dragged, SMOL's radial donut
-             blooming with target sizes, dropping onto a target, and a compressed
-             output result appearing beside the original.
-           - Hands-on interactive radial donut with sample files across formats
+  Stage 1: Clean interactive tutorial sandbox matching SMOL's real workflow:
+           - Dark rounded sandbox stage with sample files SMOL supports
              (Image, PDF, Video, Archive).
-           - In the tutorial, NO Ctrl key is required: simply dragging the sample
-             file icon opens/activates the radial donut and accepts drops.
+           - Dragging any sample file (no Ctrl key required) summons SMOL's
+             actual radial donut around the drag so users can hover across
+             target sizes (and Smallest / Custom) or release in the center
+             to cancel.
+           - Dropping onto a target runs SMOL's compression progress ring and
+             green checkmark completion state, adding the compressed output
+             chip to the 'COMPRESSED FILES' list below.
   Stage 2: Final completion screen with 3-step desktop workflow recap and a
            centered 'Start using SMOL ->' button.
 """
 
 from copy import deepcopy
-import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from PyQt5.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt5.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import (
     QColor,
-    QConicalGradient,
-    QDrag,
     QDragEnterEvent,
     QDragLeaveEvent,
     QDragMoveEvent,
@@ -36,101 +34,174 @@ from PyQt5.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
-    QRadialGradient,
+    QPolygonF,
 )
 from PyQt5.QtWidgets import (
     QApplication,
-    QButtonGroup,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
+    QLayoutItem,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
+from smol.config.defaults import KB_BYTES, MB_BYTES
 from smol.config.store import format_trigger_key_label, normalize_trigger_key
+from smol.core.models import CompressionMode, DropTargetOverride
+from smol.ui.donut_overlay import DonutOverlay, DonutState, RadialSegment
 from smol.ui.main_window import BrandDonutMark, BrandWordmarkLabel
+from smol.utils.file_ops import format_size_suffix
+from smol.utils.formatting import format_bytes, format_reduction
 from smol.utils.resources import load_brand_fonts
 
-# Canonical sample presets across supported formats (zero emoji glyphs for cross-OS fidelity)
+
+# Canonical sample files across supported SMOL categories
 SAMPLE_PRESETS: Dict[str, Dict[str, Any]] = {
     "image": {
-        "badge": "IMG",
+        "badge": "JPG",
         "accent": "#38bdf8",
-        "label": "Image",
-        "filename": "presentation_hero.jpg",
+        "kind": "image",
+        "category": "image",
+        "filename": "photo.jpg",
+        "size_bytes": 4_200_000,
         "filesize_str": "4.2 MB",
-        "targets": [
-            ("200 KB", "184.2 KB", "-95.6%"),
-            ("500 KB", "462.0 KB", "-89.0%"),
-            ("1 MB", "940.5 KB", "-77.6%"),
-            ("Smallest", "98.4 KB", "-97.6%"),
-        ],
     },
     "pdf": {
         "badge": "PDF",
         "accent": "#818cf8",
-        "label": "PDF",
-        "filename": "quarterly_report.pdf",
-        "filesize_str": "12.8 MB",
-        "targets": [
-            ("500 KB", "488.0 KB", "-96.2%"),
-            ("1 MB", "965.0 KB", "-92.5%"),
-            ("2 MB", "1.8 MB", "-85.9%"),
-            ("Smallest", "420.0 KB", "-96.7%"),
-        ],
+        "kind": "document",
+        "category": "image",
+        "filename": "report.pdf",
+        "size_bytes": 3_600_000,
+        "filesize_str": "3.6 MB",
     },
     "video": {
         "badge": "MP4",
         "accent": "#22d3ee",
-        "label": "Video",
-        "filename": "product_demo.mp4",
+        "kind": "video",
+        "category": "media",
+        "filename": "clip.mp4",
+        "size_bytes": 48_500_000,
         "filesize_str": "48.5 MB",
-        "targets": [
-            ("10 MB", "9.4 MB", "-80.6%"),
-            ("25 MB", "23.8 MB", "-50.9%"),
-            ("40 MB", "38.2 MB", "-21.2%"),
-            ("Smallest", "7.8 MB", "-83.9%"),
-        ],
     },
     "archive": {
         "badge": "ZIP",
         "accent": "#34d399",
-        "label": "Archive",
-        "filename": "project_bundle.zip",
-        "filesize_str": "32.0 MB",
-        "targets": [
-            ("10 MB", "9.8 MB", "-69.4%"),
-            ("15 MB", "14.2 MB", "-55.6%"),
-            ("20 MB", "19.1 MB", "-40.3%"),
-            ("Smallest", "8.9 MB", "-72.2%"),
-        ],
+        "kind": "archive",
+        "category": "image",
+        "filename": "bundle.zip",
+        "size_bytes": 2_400_000,
+        "filesize_str": "2.4 MB",
     },
 }
 
+SAMPLE_ORDER: Tuple[str, ...] = ("image", "pdf", "video", "archive")
 
-class SampleFileBadge(QWidget):
-    """Crisp vector file-type icon rendered with QPainter (no OS emoji fallback issues)."""
+
+class _FlowLayout(QLayout):
+    """Lightweight wrapping flow layout for compressed output pills."""
 
     def __init__(
         self,
-        badge_text: str = "IMG",
+        parent: Optional[QWidget] = None,
+        h_spacing: int = 8,
+        v_spacing: int = 8,
+    ) -> None:
+        super().__init__(parent)
+        self._items: List[QLayoutItem] = []
+        self._h_space = h_spacing
+        self._v_space = v_spacing
+
+    def addItem(self, item: QLayoutItem) -> None:  # type: ignore[override]
+        self._items.append(item)
+
+    def count(self) -> int:  # type: ignore[override]
+        return len(self._items)
+
+    def itemAt(self, index: int) -> Optional[QLayoutItem]:  # type: ignore[override]
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int) -> Optional[QLayoutItem]:  # type: ignore[override]
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self) -> Qt.Orientations:  # type: ignore[override]
+        return Qt.Orientations(Qt.Orientation(0))
+
+    def hasHeightForWidth(self) -> bool:  # type: ignore[override]
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # type: ignore[override]
+        return self._do_layout(QRect(0, 0, max(1, width), 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:  # type: ignore[override]
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:  # type: ignore[override]
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # type: ignore[override]
+        size = QSize(0, 0)
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        l, t, r, b = self.getContentsMargins()
+        return size + QSize(l + r, t + b)
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        l, t, r, b = self.getContentsMargins()
+        effective = rect.adjusted(l, t, -r, -b)
+        x = effective.x()
+        y = effective.y()
+        line_h = 0
+
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width() + self._h_space
+            if next_x - self._h_space > effective.right() and line_h > 0:
+                x = effective.x()
+                y = y + line_h + self._v_space
+                next_x = x + hint.width() + self._h_space
+                line_h = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x = next_x
+            line_h = max(line_h, hint.height())
+
+        return (y + line_h - rect.y()) + b
+
+
+class SampleFileBadge(QWidget):
+    """Crisp vector file-type icon tailored per supported SMOL format."""
+
+    def __init__(
+        self,
+        badge_text: str = "JPG",
         accent_hex: str = "#38bdf8",
-        size: int = 44,
+        kind: str = "image",
+        size: int = 62,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._badge_text = badge_text
         self._accent = QColor(accent_hex)
+        self._kind = kind
         self.setFixedSize(size, size)
 
-    def set_badge(self, badge_text: str, accent_hex: str) -> None:
+    def set_badge(self, badge_text: str, accent_hex: str, kind: str = "image") -> None:
         self._badge_text = badge_text
         self._accent = QColor(accent_hex)
+        self._kind = kind
         self.update()
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
@@ -138,125 +209,199 @@ class SampleFileBadge(QWidget):
         painter.setRenderHint(QPainter.Antialiasing, True)
         w = float(self.width())
         h = float(self.height())
-        pad = 3.0
-        fold = 10.0
+        pad_x = 6.0
+        pad_y = 4.0
 
-        # Document silhouette with dog-eared top-right corner
-        doc = QPainterPath()
-        doc.moveTo(pad + 4.0, pad)
-        doc.lineTo(w - pad - fold, pad)
-        doc.lineTo(w - pad, pad + fold)
-        doc.lineTo(w - pad, h - pad - 4.0)
-        doc.quadTo(w - pad, h - pad, w - pad - 4.0, h - pad)
-        doc.lineTo(pad + 4.0, h - pad)
-        doc.quadTo(pad, h - pad, pad, h - pad - 4.0)
-        doc.lineTo(pad, pad + 4.0)
-        doc.quadTo(pad, pad, pad + 4.0, pad)
-        doc.closeSubpath()
+        if self._kind == "image":
+            card = QRectF(pad_x, pad_y + 2.0, w - 2.0 * pad_x, h - 2.0 * pad_y - 4.0)
+            painter.setPen(QPen(QColor("#2c3852"), 1.2))
+            painter.setBrush(QColor("#1e2d44"))
+            painter.drawRoundedRect(card, 10.0, 10.0)
 
-        fill = QColor(self._accent)
-        fill.setAlpha(32)
-        painter.setBrush(fill)
-        painter.setPen(QPen(self._accent, 1.5))
-        painter.drawPath(doc)
+            clip = QPainterPath()
+            clip.addRoundedRect(card.adjusted(1.0, 1.0, -1.0, -1.0), 9.0, 9.0)
+            painter.save()
+            painter.setClipPath(clip)
+            # Soft sky-and-hill vector artwork
+            painter.fillRect(card, QColor("#1e3a5f"))
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#fbbf24"))
+            painter.drawEllipse(QPointF(card.center().x() + 6.0, card.top() + 14.0), 5.2, 5.2)
 
-        # Corner fold line
-        painter.setPen(QPen(self._accent, 1.2))
-        painter.drawLine(
-            QPointF(w - pad - fold, pad),
-            QPointF(w - pad - fold, pad + fold),
-        )
-        painter.drawLine(
-            QPointF(w - pad - fold, pad + fold),
-            QPointF(w - pad, pad + fold),
-        )
+            hill_back = QPainterPath()
+            hill_back.moveTo(card.left(), card.bottom())
+            hill_back.lineTo(card.left(), card.bottom() - 16.0)
+            hill_back.quadTo(card.left() + card.width() * 0.35, card.bottom() - 28.0, card.right(), card.bottom() - 12.0)
+            hill_back.lineTo(card.right(), card.bottom())
+            hill_back.closeSubpath()
+            painter.setBrush(QColor("#10b981"))
+            painter.drawPath(hill_back)
 
-        # Centered format badge text
-        font = QFont("Cantarell")
-        font.setPixelSize(10)
-        font.setWeight(QFont.ExtraBold)
-        painter.setFont(font)
-        painter.setPen(self._accent.lighter(130))
-        painter.drawText(
-            QRectF(pad, pad + 10.0, w - 2.0 * pad, h - 2.0 * pad - 10.0),
-            Qt.AlignCenter,
-            self._badge_text,
-        )
+            hill_front = QPainterPath()
+            hill_front.moveTo(card.left(), card.bottom())
+            hill_front.lineTo(card.left(), card.bottom() - 10.0)
+            hill_front.quadTo(card.left() + card.width() * 0.65, card.bottom() - 22.0, card.right(), card.bottom() - 8.0)
+            hill_front.lineTo(card.right(), card.bottom())
+            hill_front.closeSubpath()
+            painter.setBrush(QColor("#059669"))
+            painter.drawPath(hill_front)
+            painter.restore()
+
+        elif self._kind == "video":
+            card = QRectF(pad_x, pad_y + 2.0, w - 2.0 * pad_x, h - 2.0 * pad_y - 4.0)
+            painter.setPen(QPen(QColor("#2c3852"), 1.2))
+            painter.setBrush(QColor("#141a2b"))
+            painter.drawRoundedRect(card, 10.0, 10.0)
+
+            cx = card.center().x()
+            cy = card.center().y() - 3.0
+            tri = QPolygonF(
+                [
+                    QPointF(cx - 5.0, cy - 7.0),
+                    QPointF(cx + 8.0, cy),
+                    QPointF(cx - 5.0, cy + 7.0),
+                ]
+            )
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#e2e8f0"))
+            painter.drawPolygon(tri)
+
+        elif self._kind == "archive":
+            card = QRectF(pad_x + 2.0, pad_y + 2.0, w - 2.0 * pad_x - 4.0, h - 2.0 * pad_y - 4.0)
+            painter.setPen(QPen(QColor("#2c3852"), 1.2))
+            painter.setBrush(QColor("#151c29"))
+            painter.drawRoundedRect(card, 10.0, 10.0)
+
+            # Subtle zipper track down center
+            zx = card.center().x()
+            painter.setPen(Qt.NoPen)
+            for idx in range(4):
+                zy = card.top() + 8.0 + idx * 6.0
+                offset = -3.0 if idx % 2 == 0 else 1.0
+                painter.setBrush(QColor("#64748b"))
+                painter.drawRoundedRect(QRectF(zx + offset, zy, 3.0, 3.5), 1.0, 1.0)
+            painter.setBrush(QColor("#34d399"))
+            painter.drawRoundedRect(QRectF(zx - 3.5, card.top() + 31.0, 7.0, 7.0), 2.0, 2.0)
+
+        else:
+            # Document / PDF silhouette
+            card = QRectF(pad_x + 3.0, pad_y + 1.0, w - 2.0 * pad_x - 6.0, h - 2.0 * pad_y - 3.0)
+            painter.setPen(QPen(QColor("#2c3852"), 1.2))
+            painter.setBrush(QColor("#151926"))
+            painter.drawRoundedRect(card, 8.0, 8.0)
+            painter.setPen(QPen(QColor("#475569"), 2.0, Qt.SolidLine, Qt.RoundCap))
+            for i in range(3):
+                ly = card.top() + 12.0 + i * 7.5
+                right_x = card.right() - (10.0 if i == 2 else 8.0)
+                painter.drawLine(QPointF(card.left() + 8.0, ly), QPointF(right_x, ly))
+
+        # Crisp corner format pill badge (matching video_1.mp4 bottom-left pill)
+        pill_rect = QRectF(pad_x + 2.0, h - pad_y - 20.0, 34.0, 16.0)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(self._accent)
+        painter.drawRoundedRect(pill_rect, 4.5, 4.5)
+
+        f = QFont("Cantarell")
+        f.setPixelSize(9)
+        f.setWeight(QFont.ExtraBold)
+        painter.setFont(f)
+        painter.setPen(QColor("#090d16"))
+        painter.drawText(pill_rect, Qt.AlignCenter, self._badge_text)
 
 
 class DraggableSampleFile(QFrame):
-    """Interactive sample file card that can be dragged into the radial donut (no Ctrl needed)."""
+    """Interactive sample file tile that spawns SMOL's radial donut on drag (no Ctrl needed)."""
 
-    drag_started = pyqtSignal()
-    drag_finished = pyqtSignal()
+    drag_started = pyqtSignal(str, QPointF)  # sample_key, pos_in_stage
+    drag_moved = pyqtSignal(str, QPointF)  # sample_key, pos_in_stage
+    drag_finished = pyqtSignal(str, QPointF)  # sample_key, pos_in_stage
 
     def __init__(
         self,
-        filename: str = "presentation_hero.jpg",
+        sample_key: str = "image",
+        filename: str = "photo.jpg",
         filesize_str: str = "4.2 MB",
-        badge_text: str = "IMG",
+        badge_text: str = "JPG",
         accent_hex: str = "#38bdf8",
+        kind: str = "image",
+        stage_widget: Optional[QWidget] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
+        self.sample_key = sample_key
         self.filename = filename
         self.filesize_str = filesize_str
         self.badge_text = badge_text
         self.accent_hex = accent_hex
-        self._drag_start_pos: Optional[QPointF] = None
+        self.kind = kind
+        self._stage_widget = stage_widget
+        self._press_local_pos: Optional[QPointF] = None
+        self._is_dragging = False
         self._is_highlighted = False
+
         self.setObjectName("SampleFileCard")
         self.setCursor(Qt.OpenHandCursor)
-        self.setFixedSize(236, 84)
+        self.setFixedSize(124, 114)
         self._build_ui()
+
+    def set_stage_widget(self, stage_widget: QWidget) -> None:
+        self._stage_widget = stage_widget
 
     def _build_ui(self) -> None:
         self._apply_card_style(highlighted=False)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(12)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(4)
+        layout.setAlignment(Qt.AlignCenter)
 
-        self.file_badge = SampleFileBadge(self.badge_text, self.accent_hex, size=44, parent=self)
-        layout.addWidget(self.file_badge)
-
-        info_layout = QVBoxLayout()
-        info_layout.setContentsMargins(0, 0, 0, 0)
-        info_layout.setSpacing(4)
+        icon_row = QHBoxLayout()
+        icon_row.setContentsMargins(0, 0, 0, 0)
+        icon_row.addStretch(1)
+        self.file_badge = SampleFileBadge(
+            badge_text=self.badge_text,
+            accent_hex=self.accent_hex,
+            kind=self.kind,
+            size=62,
+            parent=self,
+        )
+        icon_row.addWidget(self.file_badge)
+        icon_row.addStretch(1)
+        layout.addLayout(icon_row)
 
         self.name_lbl = QLabel(self.filename)
+        self.name_lbl.setAlignment(Qt.AlignCenter)
         self.name_lbl.setStyleSheet(
-            "QLabel { font-size: 13px; font-weight: 700; color: #f8fafc; background: transparent; border: none; padding: 0px; }"
+            "QLabel { font-size: 12px; font-weight: 700; color: #f1f5f9; background: transparent; border: none; padding: 0px; }"
         )
-        info_layout.addWidget(self.name_lbl)
+        layout.addWidget(self.name_lbl)
 
-        self.size_lbl = QLabel(f"{self.filesize_str}  ·  Drag to donut")
+        self.size_lbl = QLabel(self.filesize_str)
+        self.size_lbl.setAlignment(Qt.AlignCenter)
         self.size_lbl.setStyleSheet(
-            "QLabel { font-size: 11px; font-weight: 600; color: #38bdf8; background: transparent; border: none; padding: 0px; }"
+            "QLabel { font-size: 10px; font-weight: 600; color: #64748b; background: transparent; border: none; padding: 0px; }"
         )
-        info_layout.addWidget(self.size_lbl)
-
-        layout.addLayout(info_layout, 1)
+        layout.addWidget(self.size_lbl)
 
     def _apply_card_style(self, highlighted: bool = False) -> None:
         self._is_highlighted = highlighted
         if highlighted:
             self.setStyleSheet(
                 "QFrame#SampleFileCard {"
-                "  background-color: #1c2640;"
-                "  border: 2px solid #38bdf8;"
+                "  background-color: #202436;"
+                "  border: 1px solid #353c59;"
                 "  border-radius: 12px;"
                 "}"
             )
         else:
             self.setStyleSheet(
                 "QFrame#SampleFileCard {"
-                "  background-color: #161b2c;"
-                "  border: 2px dashed #4f46e5;"
+                "  background-color: transparent;"
+                "  border: 1px solid transparent;"
                 "  border-radius: 12px;"
                 "}"
                 "QFrame#SampleFileCard:hover {"
-                "  background-color: #1b2238;"
-                "  border: 2px solid #38bdf8;"
+                "  background-color: #1c2030;"
+                "  border: 1px solid #2b3149;"
                 "}"
             )
 
@@ -267,411 +412,202 @@ class DraggableSampleFile(QFrame):
         self,
         filename: str,
         filesize_str: str,
-        badge_text: str = "IMG",
+        badge_text: str = "JPG",
         accent_hex: str = "#38bdf8",
+        kind: str = "image",
     ) -> None:
         self.filename = filename
         self.filesize_str = filesize_str
         self.badge_text = badge_text
         self.accent_hex = accent_hex
-        self.file_badge.set_badge(badge_text, accent_hex)
+        self.kind = kind
+        self.file_badge.set_badge(badge_text, accent_hex, kind=kind)
         self.name_lbl.setText(filename)
-        self.size_lbl.setText(f"{filesize_str}  ·  Drag to donut")
+        self.size_lbl.setText(filesize_str)
+
+    def _map_to_stage(self, local_pos: QPointF) -> QPointF:
+        target = self._stage_widget or self.parentWidget()
+        if target is None:
+            return local_pos
+        mapped = self.mapTo(target, local_pos.toPoint())
+        return QPointF(float(mapped.x()), float(mapped.y()))
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         if event.button() == Qt.LeftButton:
-            self._drag_start_pos = event.localPos()
+            self._press_local_pos = QPointF(event.localPos())
+            self._is_dragging = False
             self.setCursor(Qt.ClosedHandCursor)
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if not (event.buttons() & Qt.LeftButton) or self._press_local_pos is None:
+            super().mouseMoveEvent(event)
+            return
+
+        cur_local = QPointF(event.localPos())
+        stage_pos = self._map_to_stage(cur_local)
+        if not self._is_dragging:
+            dist = (cur_local - self._press_local_pos).manhattanLength()
+            if dist >= float(max(4, QApplication.startDragDistance())):
+                self._is_dragging = True
+                self.set_highlighted(True)
+                self.drag_started.emit(self.sample_key, stage_pos)
+                self.drag_moved.emit(self.sample_key, stage_pos)
+        else:
+            self.drag_moved.emit(self.sample_key, stage_pos)
+
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         self.setCursor(Qt.OpenHandCursor)
-        self._drag_start_pos = None
+        if self._is_dragging:
+            stage_pos = self._map_to_stage(QPointF(event.localPos()))
+            self._is_dragging = False
+            self._press_local_pos = None
+            self.set_highlighted(False)
+            self.drag_finished.emit(self.sample_key, stage_pos)
+        else:
+            self._press_local_pos = None
         super().mouseReleaseEvent(event)
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        if not (event.buttons() & Qt.LeftButton) or self._drag_start_pos is None:
-            return
-        dist = (event.localPos() - self._drag_start_pos).manhattanLength()
-        if dist >= float(QApplication.startDragDistance()):
-            self._execute_drag()
 
-    def _execute_drag(self) -> None:
-        self.drag_started.emit()
-        from PyQt5.QtCore import QMimeData
-
-        drag = QDrag(self)
-        mime = QMimeData()
-        mime.setText(f"sample:{self.filename}")
-        mime.setData("application/x-smol-sample-file", self.filename.encode("utf-8"))
-        drag.setMimeData(mime)
-
-        pixmap = QPixmap(self.size())
-        pixmap.fill(Qt.transparent)
-        self.render(pixmap)
-        drag.setPixmap(pixmap)
-        drag.setHotSpot(self.rect().center())
-
-        self.setCursor(Qt.ClosedHandCursor)
-        drag.exec_(Qt.CopyAction)
-        self.setCursor(Qt.OpenHandCursor)
-        self._drag_start_pos = None
-        self.drag_finished.emit()
-
-
-class RadialDonutCanvas(QWidget):
-    """Interactive QPainter radial donut widget mirroring SMOL's signature overlay.
-
-    Draws the glowing indigo-to-cyan core ring surrounded by 4 curved radial
-    wedge petals (Top, Right, Bottom, Left) with zero overlapping cards.
-    Accepts drags without any modifier key required, and also supports clicks
-    and automated demo cursor animation.
-    """
-
-    target_activated = pyqtSignal(str, str, str)  # target_label, target_size, reduction_pct
-    drag_entered = pyqtSignal()
-
-    # 4 cardinal quadrants (centered at Top=270, Right=0, Bottom=90, Left=180 in screen coords,
-    # or using Qt's 1/16 deg CCW where 90=Top, 0=Right, 270=Bottom, 180=Left)
-    _PETAL_CENTERS_CW = (270.0, 0.0, 90.0, 180.0)
-    _PETAL_SPAN_DEG = 78.0
+class _DragGhostOverlay(QWidget):
+    """Transparent top layer rendering the dragged sample badge under the cursor."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setAcceptDrops(True)
-        self.setMouseTracking(True)
-        self.setMinimumSize(340, 268)
-        self.setCursor(Qt.PointingHandCursor)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self._visible = False
+        self._pos = QPointF(0.0, 0.0)
+        self._badge = "JPG"
+        self._accent = QColor("#38bdf8")
+        self._label = "photo.jpg"
+        self.hide()
 
-        self._targets: List[Tuple[str, str, str]] = list(SAMPLE_PRESETS["image"]["targets"])
-        self._is_active = False
-        self._is_success = False
-        self._hovered_index: Optional[int] = None
-
-        # Auto-demo animated drag ghost state (0.0 .. 1.0 progress)
-        self._demo_ghost_visible = False
-        self._demo_ghost_pos = QPointF(0.0, 0.0)
-        self._demo_ghost_label = "presentation_hero.jpg"
-
-    @property
-    def is_active(self) -> bool:
-        return self._is_active
-
-    @property
-    def hovered_index(self) -> Optional[int]:
-        return self._hovered_index
-
-    @property
-    def targets(self) -> List[Tuple[str, str, str]]:
-        return list(self._targets)
-
-    def set_targets(self, targets: List[Tuple[str, str, str]]) -> None:
-        self._targets = list(targets[:4])
-        self._hovered_index = None
-        self._is_success = False
-        self.update()
-
-    def set_active(self, active: bool) -> None:
-        self._is_active = active
-        if active:
-            self._is_success = False
-        self.update()
-
-    def set_success(self, success: bool) -> None:
-        self._is_success = success
-        self._hovered_index = None
-        self.update()
-
-    def set_hovered_index(self, idx: Optional[int]) -> None:
-        if self._hovered_index != idx:
-            self._hovered_index = idx
-            self.update()
-
-    def set_demo_ghost(self, visible: bool, pos: Optional[QPointF] = None, label: str = "") -> None:
-        self._demo_ghost_visible = visible
-        if pos is not None:
-            self._demo_ghost_pos = pos
-        if label:
-            self._demo_ghost_label = label
-        self.update()
-
-    def _center_and_radii(self) -> Tuple[float, float, float, float, float]:
-        w = float(self.width())
-        h = float(self.height())
-        cx = w / 2.0
-        cy = h / 2.0
-        max_r = max(90.0, min(w, h) * 0.46)
-        core_r = max_r * 0.27
-        petal_in = core_r + max_r * 0.11
-        petal_out = max_r
-        return cx, cy, core_r, petal_in, petal_out
-
-    def _hit_test_petal(self, pos: QPointF) -> Optional[int]:
-        cx, cy, core_r, petal_in, petal_out = self._center_and_radii()
-        dx = pos.x() - cx
-        dy = pos.y() - cy
-        dist = math.hypot(dx, dy)
-        if dist < core_r * 0.7 or dist > petal_out + 12.0:
-            return None
-
-        # Angle clockwise from +X (0=Right, 90=Bottom, 180=Left, 270=Top)
-        angle_deg = math.degrees(math.atan2(dy, dx)) % 360.0
-        best_idx = None
-        best_diff = 999.0
-        for idx, center_deg in enumerate(self._PETAL_CENTERS_CW):
-            diff = abs((angle_deg - center_deg + 180.0) % 360.0 - 180.0)
-            if diff <= self._PETAL_SPAN_DEG * 0.55 and diff < best_diff:
-                best_diff = diff
-                best_idx = idx
-        return best_idx
-
-    def _petal_anchor_point(self, idx: int) -> QPointF:
-        cx, cy, _, petal_in, petal_out = self._center_and_radii()
-        mid_r = (petal_in + petal_out) * 0.5
-        rad = math.radians(self._PETAL_CENTERS_CW[idx])
-        return QPointF(cx + math.cos(rad) * mid_r, cy + math.sin(rad) * mid_r)
-
-    def _build_wedge_path(
+    def show_ghost(
         self,
-        cx: float,
-        cy: float,
-        r_in: float,
-        r_out: float,
-        center_cw_deg: float,
-        span_deg: float,
-    ) -> QPainterPath:
-        # Convert CW screen angle (0=Right, 90=Down, 270=Up) to Qt CCW angle (0=Right, 90=Up)
-        qt_center = -center_cw_deg
-        qt_start = qt_center - span_deg / 2.0
-        qt_end = qt_center + span_deg / 2.0
-
-        outer_rect = QRectF(cx - r_out, cy - r_out, r_out * 2.0, r_out * 2.0)
-        inner_rect = QRectF(cx - r_in, cy - r_in, r_in * 2.0, r_in * 2.0)
-
-        # End angle of outer arc is qt_end (CCW), which corresponds to -qt_end in screen CW coords
-        end_rad_cw = math.radians(-qt_end)
-        p_in_end = QPointF(cx + math.cos(end_rad_cw) * r_in, cy + math.sin(end_rad_cw) * r_in)
-
-        path = QPainterPath()
-        path.arcMoveTo(outer_rect, qt_start)
-        path.arcTo(outer_rect, qt_start, span_deg)
-        path.lineTo(p_in_end)
-        path.arcTo(inner_rect, qt_end, -span_deg)
-        path.closeSubpath()
-        return path
-
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # type: ignore[override]
-        self._is_active = True
-        self._is_success = False
-        self._hovered_index = self._hit_test_petal(QPointF(event.pos()))
-        self.drag_entered.emit()
-        self.update()
-        event.acceptProposedAction()
-
-    def dragMoveEvent(self, event: QDragMoveEvent) -> None:  # type: ignore[override]
-        self._hovered_index = self._hit_test_petal(QPointF(event.pos()))
-        self.update()
-        event.acceptProposedAction()
-
-    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:  # type: ignore[override]
-        self._hovered_index = None
+        pos: QPointF,
+        badge: str,
+        accent_hex: str,
+        label: str,
+    ) -> None:
+        self._visible = True
+        self._pos = QPointF(pos)
+        self._badge = badge
+        self._accent = QColor(accent_hex)
+        self._label = label
+        if not self.isVisible():
+            self.show()
+        self.raise_()
         self.update()
 
-    def dropEvent(self, event: QDropEvent) -> None:  # type: ignore[override]
-        idx = self._hit_test_petal(QPointF(event.pos()))
-        if idx is None:
-            idx = 0
-        self._hovered_index = None
-        self._is_active = False
-        event.acceptProposedAction()
-        if 0 <= idx < len(self._targets):
-            t = self._targets[idx]
-            self.target_activated.emit(t[0], t[1], t[2])
+    def move_ghost(self, pos: QPointF) -> None:
+        self._pos = QPointF(pos)
+        self.update()
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        if not self._demo_ghost_visible:
-            idx = self._hit_test_petal(event.localPos())
-            self.set_hovered_index(idx)
-        super().mouseMoveEvent(event)
-
-    def leaveEvent(self, event) -> None:  # type: ignore[override]
-        if not self._demo_ghost_visible:
-            self.set_hovered_index(None)
-        super().leaveEvent(event)
-
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        if event.button() == Qt.LeftButton:
-            idx = self._hit_test_petal(event.localPos())
-            if idx is not None and 0 <= idx < len(self._targets):
-                t = self._targets[idx]
-                self.target_activated.emit(t[0], t[1], t[2])
-        super().mouseReleaseEvent(event)
+    def hide_ghost(self) -> None:
+        self._visible = False
+        self.hide()
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
+        if not self._visible:
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)
 
-        cx, cy, core_r, petal_in, petal_out = self._center_and_radii()
+        gx = self._pos.x()
+        gy = self._pos.y()
 
-        # Ambient glow behind donut
-        halo_r = petal_out * (1.12 if self._is_active else 1.0)
-        halo = QRadialGradient(QPointF(cx, cy), halo_r)
-        if self._is_success:
-            halo.setColorAt(0.0, QColor(16, 185, 129, 55))
-            halo.setColorAt(0.65, QColor(56, 189, 248, 22))
-        elif self._is_active:
-            halo.setColorAt(0.0, QColor(56, 189, 248, 65))
-            halo.setColorAt(0.65, QColor(99, 102, 241, 28))
-        else:
-            halo.setColorAt(0.0, QColor(99, 102, 241, 40))
-            halo.setColorAt(0.65, QColor(56, 189, 248, 12))
-        halo.setColorAt(1.0, QColor(0, 0, 0, 0))
+        f = QFont("Cantarell")
+        f.setPixelSize(11)
+        f.setWeight(QFont.Bold)
+        painter.setFont(f)
+        fm = QFontMetricsF(f)
+        text_w = fm.horizontalAdvance(self._label)
+        pill_w = min(156.0, 44.0 + text_w + 14.0)
+        pill_h = 28.0
+
+        rect = QRectF(gx + 10.0, gy + 10.0, pill_w, pill_h)
+        painter.setBrush(QColor(22, 26, 40, 232))
+        painter.setPen(QPen(self._accent, 1.3))
+        painter.drawRoundedRect(rect, 8.0, 8.0)
+
+        badge_rect = QRectF(rect.left() + 6.0, rect.top() + 5.0, 32.0, 18.0)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(halo)
-        painter.drawEllipse(QPointF(cx, cy), halo_r, halo_r)
+        painter.setBrush(self._accent)
+        painter.drawRoundedRect(badge_rect, 4.0, 4.0)
 
-        # Draw 4 radial wedge petals
-        for idx, (label, _size_str, reduction) in enumerate(self._targets):
-            is_hov = self._hovered_index == idx
-            r_in = petal_in - (2.0 if is_hov else 0.0)
-            r_out = petal_out + (5.0 if is_hov else 0.0)
-            wedge = self._build_wedge_path(
-                cx,
-                cy,
-                r_in,
-                r_out,
-                self._PETAL_CENTERS_CW[idx],
-                self._PETAL_SPAN_DEG,
-            )
+        bf = QFont("Cantarell")
+        bf.setPixelSize(9)
+        bf.setWeight(QFont.ExtraBold)
+        painter.setFont(bf)
+        painter.setPen(QColor("#090d16"))
+        painter.drawText(badge_rect, Qt.AlignCenter, self._badge)
 
-            if is_hov:
-                fill_col = QColor("#064e3b")
-                border_col = QColor("#10b981")
-                border_w = 2.2
-                title_col = QColor("#ecfdf5")
-                sub_col = QColor("#34d399")
-            elif self._is_active:
-                fill_col = QColor("#1a243d")
-                border_col = QColor("#38bdf8")
-                border_w = 1.6
-                title_col = QColor("#f8fafc")
-                sub_col = QColor("#7dd3fc")
-            elif self._is_success:
-                fill_col = QColor("#112124")
-                border_col = QColor("#059669")
-                border_w = 1.3
-                title_col = QColor("#e2e8f0")
-                sub_col = QColor("#6ee7b7")
-            else:
-                fill_col = QColor("#151b2b")
-                border_col = QColor("#2d3954")
-                border_w = 1.3
-                title_col = QColor("#f1f5f9")
-                sub_col = QColor("#94a3b8")
+        painter.setFont(f)
+        painter.setPen(QColor("#f8fafc"))
+        txt_rect = QRectF(badge_rect.right() + 6.0, rect.top(), rect.right() - badge_rect.right() - 10.0, pill_h)
+        elided = fm.elidedText(self._label, Qt.ElideRight, txt_rect.width())
+        painter.drawText(txt_rect, Qt.AlignVCenter | Qt.AlignLeft, elided)
 
-            painter.setBrush(fill_col)
-            painter.setPen(QPen(border_col, border_w))
-            painter.drawPath(wedge)
 
-            # Petal text at midpoint of wedge
-            anchor = self._petal_anchor_point(idx)
-            box = QRectF(anchor.x() - 40.0, anchor.y() - 18.0, 80.0, 36.0)
+class CompressedOutputChip(QFrame):
+    """Compact pill chip representing a compressed output item in the tutorial results area."""
 
-            f_title = QFont("Cantarell")
-            f_title.setPixelSize(12)
-            f_title.setWeight(QFont.ExtraBold)
-            painter.setFont(f_title)
-            painter.setPen(title_col)
-            painter.drawText(
-                QRectF(box.left(), box.top(), box.width(), 18.0),
-                Qt.AlignCenter,
-                label,
-            )
-
-            f_sub = QFont("Cantarell")
-            f_sub.setPixelSize(10)
-            f_sub.setWeight(QFont.Bold)
-            painter.setFont(f_sub)
-            painter.setPen(sub_col)
-            painter.drawText(
-                QRectF(box.left(), box.top() + 17.0, box.width(), 16.0),
-                Qt.AlignCenter,
-                reduction,
-            )
-
-        # Draw signature center donut core & ring
-        thickness = max(6.0, core_r * (13.0 / 42.0))
-        inner_r = max(8.0, core_r - thickness * 0.45)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor("#111626"))
-        painter.drawEllipse(QPointF(cx, cy), inner_r, inner_r)
-
-        ring_rect = QRectF(cx - core_r, cy - core_r, core_r * 2.0, core_r * 2.0)
-        if self._is_success:
-            ring_grad = QConicalGradient(QPointF(cx, cy), 42.0)
-            ring_grad.setColorAt(0.0, QColor("#10b981"))
-            ring_grad.setColorAt(0.5, QColor("#38bdf8"))
-            ring_grad.setColorAt(1.0, QColor("#10b981"))
-            painter.setPen(QPen(ring_grad, thickness, Qt.SolidLine, Qt.RoundCap))
-        else:
-            ring_grad = QConicalGradient(QPointF(cx, cy), 42.0)
-            ring_grad.setColorAt(0.0, QColor("#6366f1"))
-            ring_grad.setColorAt(0.5, QColor("#38bdf8"))
-            ring_grad.setColorAt(1.0, QColor("#6366f1"))
-            painter.setPen(QPen(ring_grad, thickness, Qt.SolidLine, Qt.RoundCap))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawEllipse(ring_rect)
-
-        # Center micro-label inside donut hole
-        f_core = QFont("Cantarell")
-        f_core.setPixelSize(9)
-        f_core.setWeight(QFont.ExtraBold)
-        painter.setFont(f_core)
-        painter.setPen(QColor("#e2e8f0"))
-        core_text = "DONE" if self._is_success else ("DROP" if self._is_active else "SMOL")
-        painter.drawText(
-            QRectF(cx - inner_r, cy - inner_r, inner_r * 2.0, inner_r * 2.0),
-            Qt.AlignCenter,
-            core_text,
+    def __init__(
+        self,
+        badge_text: str,
+        accent_hex: str,
+        output_name: str,
+        stats_text: str,
+        skipped: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.output_name = output_name
+        self.stats_text = stats_text
+        self.setObjectName("CompressedOutputChip")
+        self.setStyleSheet(
+            "QFrame#CompressedOutputChip {"
+            "  background-color: #1d2132;"
+            "  border: 1px solid #2b324a;"
+            "  border-radius: 8px;"
+            "}"
         )
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 5, 10, 5)
+        lay.setSpacing(7)
 
-        # Draw animated auto-demo floating file ghost & pointer when active
-        if self._demo_ghost_visible:
-            gx = self._demo_ghost_pos.x()
-            gy = self._demo_ghost_pos.y()
+        badge = QLabel(badge_text)
+        badge.setStyleSheet(
+            f"QLabel {{"
+            f"  background-color: {accent_hex};"
+            f"  color: #090d16;"
+            f"  font-size: 9px;"
+            f"  font-weight: 800;"
+            f"  border-radius: 4px;"
+            f"  padding: 2px 5px;"
+            f"  border: none;"
+            f"}}"
+        )
+        lay.addWidget(badge)
 
-            # Offset pill below-right of cursor tip so the highlighted target text stays legible
-            f_pill = QFont("Cantarell")
-            f_pill.setPixelSize(10)
-            f_pill.setWeight(QFont.Bold)
-            painter.setFont(f_pill)
-            fm = QFontMetricsF(f_pill)
-            tw = min(134.0, fm.horizontalAdvance(self._demo_ghost_label) + 18.0)
-            ghost_rect = QRectF(gx + 10.0, gy + 12.0, tw, 24.0)
+        name_lbl = QLabel(output_name)
+        name_lbl.setStyleSheet(
+            "QLabel { font-size: 12px; font-weight: 700; color: #f8fafc; background: transparent; border: none; }"
+        )
+        lay.addWidget(name_lbl)
 
-            painter.setBrush(QColor(18, 25, 42, 240))
-            painter.setPen(QPen(QColor("#38bdf8"), 1.5))
-            painter.drawRoundedRect(ghost_rect, 7.0, 7.0)
-
-            painter.setPen(QColor("#f8fafc"))
-            elided = fm.elidedText(self._demo_ghost_label, Qt.ElideRight, tw - 12.0)
-            painter.drawText(ghost_rect, Qt.AlignCenter, elided)
-
-            # Small crisp pointer arrow at (gx, gy)
-            arrow = QPainterPath()
-            arrow.moveTo(gx, gy)
-            arrow.lineTo(gx, gy + 14.0)
-            arrow.lineTo(gx + 4.0, gy + 10.5)
-            arrow.lineTo(gx + 10.0, gy + 10.5)
-            arrow.closeSubpath()
-            painter.setBrush(QColor("#ffffff"))
-            painter.setPen(QPen(QColor("#0f172a"), 1.2))
-            painter.drawPath(arrow)
+        stat_color = "#94a3b8" if skipped else "#34d399"
+        stat_lbl = QLabel(stats_text)
+        stat_lbl.setStyleSheet(
+            f"QLabel {{ font-size: 11px; font-weight: 700; color: {stat_color}; background: transparent; border: none; }}"
+        )
+        lay.addWidget(stat_lbl)
 
 
 class InteractiveDonutArena(QFrame):
-    """Interactive tutorial arena: Auto-Demo -> Hands-On Drag & Drop without Ctrl."""
+    """Clean sandbox tutorial stage matching video_1.mp4 using SMOL's actual DonutOverlay."""
 
     compression_completed = pyqtSignal(dict)
 
@@ -685,540 +621,565 @@ class InteractiveDonutArena(QFrame):
         self.trigger_label = format_trigger_key_label(self.trigger_key)
         self.setObjectName("InteractiveDonutArena")
         self.setAcceptDrops(True)
+
         self.is_compressed = False
         self.last_result: Dict[str, Any] = {}
+        self.output_items: List[Dict[str, Any]] = []
         self.current_format = "image"
+        self._active_drag_key: Optional[str] = None
 
-        self._auto_demo_timer = QTimer(self)
-        self._auto_demo_timer.timeout.connect(self._on_auto_demo_tick)
-        self._auto_demo_tick_idx = 0
-        self.is_demo_running = False
+        self._pending_sample_key: Optional[str] = None
+        self._pending_override: Optional[DropTargetOverride] = None
+        self._progress_value = 0
+
+        self._progress_timer = QTimer(self)
+        self._progress_timer.setInterval(26)
+        self._progress_timer.timeout.connect(self._on_progress_tick)
+
+        self._hint_reset_timer = QTimer(self)
+        self._hint_reset_timer.setSingleShot(True)
+        self._hint_reset_timer.timeout.connect(self._reset_hint_idle)
 
         self._build_ui()
 
     def _build_ui(self) -> None:
         self.setStyleSheet(
             "QFrame#InteractiveDonutArena {"
-            "  background-color: #101421;"
-            "  border: 1px solid #222a40;"
+            "  background-color: #141723;"
+            "  border: 1px solid #252a3d;"
             "  border-radius: 14px;"
             "}"
         )
-        self.layout = QVBoxLayout(self)
-        self.layout.setContentsMargins(18, 14, 18, 14)
-        self.layout.setSpacing(10)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # Top banner: Clear tutorial prompt + Auto-Demo button
-        self.status_bar = QFrame()
-        self.status_bar.setObjectName("TutorialStatusBanner")
-        self.status_bar.setStyleSheet(
-            "QFrame#TutorialStatusBanner {"
-            "  background-color: #161c2e;"
-            "  border: 1px solid #26314a;"
-            "  border-radius: 9px;"
+        # Clean minimal top sandbox title bar (folder icon + 'Try it here' + subtle dots)
+        title_bar = QFrame()
+        title_bar.setObjectName("SandboxTitleBar")
+        title_bar.setFixedHeight(40)
+        title_bar.setStyleSheet(
+            "QFrame#SandboxTitleBar {"
+            "  background-color: #181b29;"
+            "  border-bottom: 1px solid #22273a;"
+            "  border-top-left-radius: 14px;"
+            "  border-top-right-radius: 14px;"
             "}"
         )
-        sb_layout = QHBoxLayout(self.status_bar)
-        sb_layout.setContentsMargins(12, 8, 12, 8)
-        sb_layout.setSpacing(10)
+        tb_lay = QHBoxLayout(title_bar)
+        tb_lay.setContentsMargins(16, 0, 16, 0)
+        tb_lay.setSpacing(9)
 
-        self.no_ctrl_pill = QLabel("NO CTRL NEEDED")
-        self.no_ctrl_pill.setStyleSheet(
-            "QLabel {"
-            "  background-color: #172554;"
-            "  color: #38bdf8;"
-            "  border: 1px solid #0284c7;"
-            "  border-radius: 5px;"
-            "  font-size: 10px;"
-            "  font-weight: 800;"
-            "  padding: 2px 7px;"
-            "}"
+        folder_dot = QFrame()
+        folder_dot.setFixedSize(14, 11)
+        folder_dot.setStyleSheet(
+            "QFrame { background-color: #eab308; border-radius: 3px; border: none; }"
         )
-        sb_layout.addWidget(self.no_ctrl_pill)
+        tb_lay.addWidget(folder_dot)
 
-        self.hint_status = QLabel("Drag the sample file onto any radial donut target.")
-        self.hint_status.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 600; color: #e2e8f0; background: transparent; border: none; padding: 0px; }"
+        title_lbl = QLabel("Try it here")
+        title_lbl.setStyleSheet(
+            "QLabel { font-size: 13px; font-weight: 700; color: #e2e8f0; background: transparent; border: none; }"
         )
-        sb_layout.addWidget(self.hint_status, 1)
+        tb_lay.addWidget(title_lbl)
+        tb_lay.addStretch(1)
 
-        self.demo_toggle_btn = QPushButton("▶ Replay Demo")
-        self.demo_toggle_btn.setCursor(Qt.PointingHandCursor)
-        self.demo_toggle_btn.setStyleSheet(
-            "QPushButton {"
-            "  background-color: #1d263f;"
-            "  color: #7dd3fc;"
-            "  border: 1px solid #38bdf8;"
-            "  border-radius: 6px;"
-            "  font-size: 11px;"
-            "  font-weight: 700;"
-            "  padding: 4px 10px;"
-            "}"
-            "QPushButton:hover {"
-            "  background-color: #253152;"
-            "  color: #ffffff;"
-            "}"
-        )
-        self.demo_toggle_btn.clicked.connect(self.toggle_auto_demo)
-        sb_layout.addWidget(self.demo_toggle_btn)
-
-        self.layout.addWidget(self.status_bar)
-
-        # Format selector row
-        format_bar = QHBoxLayout()
-        format_bar.setSpacing(8)
-        fmt_lbl = QLabel("Sample file:")
-        fmt_lbl.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 700; color: #94a3b8; background: transparent; border: none; padding: 0px; }"
-        )
-        format_bar.addWidget(fmt_lbl)
-
-        self.format_btn_group = QButtonGroup(self)
-        self.format_btn_group.setExclusive(True)
-        self._format_buttons: Dict[str, QPushButton] = {}
-
-        for fmt_key in ("image", "pdf", "video", "archive"):
-            info = SAMPLE_PRESETS[fmt_key]
-            btn = QPushButton(f"{info['label']} ({info['badge']})")
-            btn.setCheckable(True)
-            btn.setCursor(Qt.PointingHandCursor)
-            if fmt_key == "image":
-                btn.setChecked(True)
-            btn.setStyleSheet(
-                "QPushButton {"
-                "  background-color: #151b2b;"
-                "  color: #94a3b8;"
-                "  border: 1px solid #26314a;"
-                "  border-radius: 6px;"
-                "  font-size: 11px;"
-                "  font-weight: 600;"
-                "  padding: 4px 11px;"
-                "}"
-                "QPushButton:checked {"
-                "  background-color: #1e2945;"
-                "  color: #38bdf8;"
-                "  border: 1px solid #38bdf8;"
-                "  font-weight: 700;"
-                "}"
-                "QPushButton:hover:!checked {"
-                "  background-color: #1a2236;"
-                "  color: #f8fafc;"
-                "}"
+        for _ in range(3):
+            dot = QFrame()
+            dot.setFixedSize(10, 10)
+            dot.setStyleSheet(
+                "QFrame { background-color: #32374c; border-radius: 5px; border: none; }"
             )
-            btn.clicked.connect(lambda _checked, k=fmt_key: self.select_format(k))
-            self.format_btn_group.addButton(btn)
-            self._format_buttons[fmt_key] = btn
-            format_bar.addWidget(btn)
+            tb_lay.addWidget(dot)
 
-        format_bar.addStretch(1)
-        self.layout.addLayout(format_bar)
+        root.addWidget(title_bar)
 
-        # Main stage: Left sample card + Right RadialDonutCanvas
-        self.stage_layout = QHBoxLayout()
-        self.stage_layout.setSpacing(20)
+        # Sandbox interactive stage
+        self.sandbox_stage = QWidget(self)
+        self.sandbox_stage.setObjectName("SandboxStage")
+        stage_layout = QVBoxLayout(self.sandbox_stage)
+        stage_layout.setContentsMargins(28, 28, 28, 18)
+        stage_layout.setSpacing(20)
 
-        left_col = QVBoxLayout()
-        left_col.setSpacing(10)
-        left_col.addStretch(1)
+        # Row of sample files across SMOL's supported formats
+        samples_row = QHBoxLayout()
+        samples_row.setSpacing(24)
+        samples_row.addStretch(1)
 
-        left_title = QLabel("1. DRAG SAMPLE FILE")
-        left_title.setStyleSheet(
-            "QLabel { font-size: 11px; font-weight: 800; color: #94a3b8; letter-spacing: 0.8px; background: transparent; border: none; }"
-        )
-        left_col.addWidget(left_title)
+        self.sample_tiles: Dict[str, DraggableSampleFile] = {}
+        for key in SAMPLE_ORDER:
+            preset = SAMPLE_PRESETS[key]
+            tile = DraggableSampleFile(
+                sample_key=key,
+                filename=preset["filename"],
+                filesize_str=preset["filesize_str"],
+                badge_text=preset["badge"],
+                accent_hex=preset["accent"],
+                kind=preset["kind"],
+                stage_widget=self.sandbox_stage,
+                parent=self.sandbox_stage,
+            )
+            tile.drag_started.connect(self._on_tile_drag_started)
+            tile.drag_moved.connect(self._on_tile_drag_moved)
+            tile.drag_finished.connect(self._on_tile_drag_finished)
+            self.sample_tiles[key] = tile
+            samples_row.addWidget(tile)
 
-        self.sample_file = DraggableSampleFile(
-            filename="presentation_hero.jpg",
-            filesize_str="4.2 MB",
-            badge_text="IMG",
-            accent_hex="#38bdf8",
-            parent=self,
-        )
-        self.sample_file.drag_started.connect(self._on_drag_started)
-        self.sample_file.drag_finished.connect(self._on_drag_finished)
-        left_col.addWidget(self.sample_file)
+        samples_row.addStretch(1)
+        stage_layout.addLayout(samples_row)
 
-        drag_hint = QLabel(
-            "Hold mouse & drag straight onto any donut petal.\n"
-            "You can also click a petal directly."
-        )
-        drag_hint.setStyleSheet(
-            "QLabel { font-size: 11px; color: #94a3b8; background: transparent; border: none; }"
-        )
-        drag_hint.setWordWrap(True)
-        drag_hint.setMaximumWidth(236)
-        left_col.addWidget(drag_hint)
-        left_col.addStretch(1)
-        self.stage_layout.addLayout(left_col, 0)
+        # Keep backward-compatible attribute pointing to the active/primary sample tile
+        self.sample_file = self.sample_tiles["image"]
 
-        # Right column: true radial donut
-        self.right_col = QVBoxLayout()
-        self.right_col.setSpacing(6)
-        right_title = QLabel("2. DROP ONTO RADIAL DONUT TARGET")
-        right_title.setStyleSheet(
-            "QLabel { font-size: 11px; font-weight: 800; color: #94a3b8; letter-spacing: 0.8px; background: transparent; border: none; }"
-        )
-        self.right_col.addWidget(right_title)
+        # Clean horizontal divider
+        divider = QFrame()
+        divider.setFixedHeight(1)
+        divider.setStyleSheet("QFrame { background-color: #202538; border: none; }")
+        stage_layout.addWidget(divider)
 
-        self.donut_box = QFrame()
-        self.donut_box.setObjectName("DonutStageBox")
-        self.donut_box.setStyleSheet(
-            "QFrame#DonutStageBox {"
-            "  background-color: #0d111c;"
-            "  border: 1px dashed #2d3c5e;"
-            "  border-radius: 12px;"
-            "}"
+        # Output / results area below
+        results_header = QLabel("COMPRESSED FILES")
+        results_header.setStyleSheet(
+            "QLabel { font-size: 11px; font-weight: 700; color: #64748b; letter-spacing: 0.9px; background: transparent; border: none; }"
         )
-        db_layout = QVBoxLayout(self.donut_box)
-        db_layout.setContentsMargins(8, 6, 8, 6)
+        stage_layout.addWidget(results_header)
 
-        self.donut_canvas = RadialDonutCanvas(self.donut_box)
-        self.donut_canvas.target_activated.connect(self.trigger_compression)
-        self.donut_canvas.drag_entered.connect(self._on_drag_started)
-        db_layout.addWidget(self.donut_canvas)
+        self.output_stack = QStackedWidget()
+        self.output_stack.setMinimumHeight(96)
+        self.output_stack.setStyleSheet("QStackedWidget { background: transparent; border: none; }")
 
-        self.right_col.addWidget(self.donut_box, 1)
-        self.stage_layout.addLayout(self.right_col, 1)
-        self.layout.addLayout(self.stage_layout, 1)
+        self.empty_output_lbl = QLabel("Your compressed files show up here")
+        self.empty_output_lbl.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.empty_output_lbl.setStyleSheet(
+            "QLabel { font-size: 13px; color: #64748b; background: transparent; border: none; padding-top: 2px; }"
+        )
+        self.output_stack.addWidget(self.empty_output_lbl)
 
-        # Bottom fixed-height bar switching cleanly between waiting prompt & side-by-side result
-        self.bottom_stack = QStackedWidget()
-        self.bottom_stack.setFixedHeight(74)
+        self.output_scroll = QScrollArea()
+        self.output_scroll.setWidgetResizable(True)
+        self.output_scroll.setFrameShape(QFrame.NoFrame)
+        self.output_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.output_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
-        self.waiting_card = QFrame()
-        self.waiting_card.setObjectName("WaitingResultCard")
-        self.waiting_card.setStyleSheet(
-            "QFrame#WaitingResultCard {"
-            "  background-color: #141928;"
-            "  border: 1px solid #222a40;"
-            "  border-radius: 10px;"
-            "}"
-        )
-        w_lay = QHBoxLayout(self.waiting_card)
-        w_lay.setContentsMargins(16, 10, 16, 10)
-        self.waiting_lbl = QLabel(
-            "Compressed output appears right here beside the original file once dropped."
-        )
-        self.waiting_lbl.setAlignment(Qt.AlignCenter)
-        self.waiting_lbl.setStyleSheet(
-            "QLabel { font-size: 12px; color: #94a3b8; background: transparent; border: none; }"
-        )
-        w_lay.addWidget(self.waiting_lbl)
-        self.bottom_stack.addWidget(self.waiting_card)
+        self.output_list_widget = QWidget()
+        self.output_list_widget.setStyleSheet("QWidget { background: transparent; border: none; }")
+        self.output_flow = _FlowLayout(self.output_list_widget, h_spacing=8, v_spacing=8)
+        self.output_flow.setContentsMargins(0, 2, 0, 2)
+        self.output_scroll.setWidget(self.output_list_widget)
+        self.output_stack.addWidget(self.output_scroll)
+        self.output_stack.setCurrentWidget(self.empty_output_lbl)
 
-        self.result_card = QFrame()
-        self.result_card.setObjectName("ResultCard")
-        self.result_card.setStyleSheet(
-            "QFrame#ResultCard {"
-            "  background-color: #06251c;"
-            "  border: 1px solid #059669;"
-            "  border-radius: 10px;"
-            "}"
-        )
-        self.result_layout = QHBoxLayout(self.result_card)
-        self.result_layout.setContentsMargins(14, 10, 14, 10)
-        self.result_layout.setSpacing(12)
+        stage_layout.addWidget(self.output_stack, 1)
 
-        # Original file card
-        self.orig_badge = QFrame()
-        self.orig_badge.setObjectName("OrigBadge")
-        self.orig_badge.setStyleSheet(
-            "QFrame#OrigBadge {"
-            "  background-color: #0c1b18;"
-            "  border: 1px solid #134e40;"
-            "  border-radius: 8px;"
-            "}"
-        )
-        orig_layout = QVBoxLayout(self.orig_badge)
-        orig_layout.setContentsMargins(10, 6, 10, 6)
-        orig_layout.setSpacing(2)
-        self.orig_name_lbl = QLabel("presentation_hero.jpg")
-        self.orig_name_lbl.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 700; color: #cbd5e1; background: transparent; border: none; }"
-        )
-        orig_layout.addWidget(self.orig_name_lbl)
-        self.orig_size_lbl = QLabel("4.2 MB · Original (untouched)")
-        self.orig_size_lbl.setStyleSheet(
-            "QLabel { font-size: 11px; color: #94a3b8; background: transparent; border: none; }"
-        )
-        orig_layout.addWidget(self.orig_size_lbl)
-        self.result_layout.addWidget(self.orig_badge, 1)
+        # Minimal bottom hint bar (matching video_1.mp4 bottom-left hint)
+        hint_row = QHBoxLayout()
+        hint_row.setSpacing(8)
 
-        arrow_lbl = QLabel("→")
-        arrow_lbl.setStyleSheet(
-            "QLabel { font-size: 18px; font-weight: 900; color: #10b981; background: transparent; border: none; }"
-        )
-        self.result_layout.addWidget(arrow_lbl)
-
-        # Compressed output card
-        self.comp_badge = QFrame()
-        self.comp_badge.setObjectName("CompBadge")
-        self.comp_badge.setStyleSheet(
-            "QFrame#CompBadge {"
-            "  background-color: #064e3b;"
-            "  border: 1px solid #10b981;"
-            "  border-radius: 8px;"
-            "}"
-        )
-        comp_layout = QVBoxLayout(self.comp_badge)
-        comp_layout.setContentsMargins(10, 6, 10, 6)
-        comp_layout.setSpacing(2)
-        self.comp_name_lbl = QLabel("presentation_hero_200kb.jpg")
-        self.comp_name_lbl.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 800; color: #ffffff; background: transparent; border: none; }"
-        )
-        comp_layout.addWidget(self.comp_name_lbl)
-        self.comp_size_lbl = QLabel("184.2 KB (-95.6%) in 0.04s · Saved beside original")
-        self.comp_size_lbl.setStyleSheet(
-            "QLabel { font-size: 11px; font-weight: 700; color: #6ee7b7; background: transparent; border: none; }"
-        )
-        comp_layout.addWidget(self.comp_size_lbl)
-        self.result_layout.addWidget(self.comp_badge, 1)
-
-        self.reset_btn = QPushButton("Try another sample")
-        self.reset_btn.setCursor(Qt.PointingHandCursor)
-        self.reset_btn.setStyleSheet(
-            "QPushButton {"
-            "  background-color: #065f46;"
-            "  color: #ecfdf5;"
-            "  border: 1px solid #10b981;"
-            "  border-radius: 7px;"
-            "  font-size: 11px;"
-            "  font-weight: 700;"
-            "  padding: 7px 12px;"
-            "}"
-            "QPushButton:hover {"
-            "  background-color: #047857;"
+        self.hint_pill = QLabel("Drag")
+        self.hint_pill.setStyleSheet(
+            "QLabel {"
+            "  background-color: #4f46e5;"
             "  color: #ffffff;"
+            "  font-size: 11px;"
+            "  font-weight: 800;"
+            "  border-radius: 5px;"
+            "  padding: 2px 8px;"
+            "  border: none;"
             "}"
         )
-        self.reset_btn.clicked.connect(self.reset_demo)
-        self.result_layout.addWidget(self.reset_btn)
+        hint_row.addWidget(self.hint_pill)
 
-        self.bottom_stack.addWidget(self.result_card)
-        self.layout.addWidget(self.bottom_stack)
+        self.hint_status = QLabel("a sample file to compress  ·  no Ctrl needed here")
+        self.hint_status.setStyleSheet(
+            "QLabel { font-size: 12px; font-weight: 500; color: #94a3b8; background: transparent; border: none; }"
+        )
+        hint_row.addWidget(self.hint_status, 1)
+        stage_layout.addLayout(hint_row)
+
+        root.addWidget(self.sandbox_stage, 1)
+
+        # Embedded actual SMOL radial donut + top drag ghost layer
+        self.donut_overlay = DonutOverlay(
+            trigger_key=self.trigger_key,
+            size_scale=0.84,
+            embedded=True,
+            parent=self.sandbox_stage,
+        )
+        self.donut_overlay.set_enable_sounds(False)
+        self.donut_overlay.files_dropped_with_override.connect(self._on_donut_override_submitted)
+        self.donut_overlay.cancel_requested.connect(self._on_donut_cancelled)
+        self.donut_overlay.hide_overlay()
+
+        self.drag_ghost = _DragGhostOverlay(self.sandbox_stage)
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        if hasattr(self, "drag_ghost"):
+            self.drag_ghost.setGeometry(self.sandbox_stage.rect())
 
     def select_format(self, format_key: str) -> None:
-        """Switch active sample file preset across Image, PDF, Video, and Archive."""
+        """Select the active sample preset (used by programmatic helpers/tests)."""
         if format_key not in SAMPLE_PRESETS:
             return
-        self.stop_auto_demo()
         self.current_format = format_key
-        if format_key in self._format_buttons:
-            self._format_buttons[format_key].setChecked(True)
-        info = SAMPLE_PRESETS[format_key]
-        self.sample_file.set_sample(
-            info["filename"],
-            info["filesize_str"],
-            info["badge"],
-            info["accent"],
-        )
-        self.donut_canvas.set_targets(info["targets"])
-        self.reset_demo()
+        self.sample_file = self.sample_tiles[format_key]
 
-    def _on_drag_started(self) -> None:
-        """Activate the radial donut immediately on drag without needing Ctrl."""
-        self.stop_auto_demo()
-        self.donut_canvas.set_active(True)
-        self.donut_box.setStyleSheet(
-            "QFrame#DonutStageBox {"
-            "  background-color: #11192e;"
-            "  border: 2px solid #38bdf8;"
-            "  border-radius: 12px;"
+    def _reset_hint_idle(self) -> None:
+        self.hint_pill.setText("Drag")
+        self.hint_pill.setStyleSheet(
+            "QLabel {"
+            "  background-color: #4f46e5;"
+            "  color: #ffffff;"
+            "  font-size: 11px;"
+            "  font-weight: 800;"
+            "  border-radius: 5px;"
+            "  padding: 2px 8px;"
+            "  border: none;"
             "}"
         )
-        self.hint_status.setText("Donut active! Drop onto any target petal to compress.")
+        self.hint_status.setText("a sample file to compress  ·  no Ctrl needed here")
         self.hint_status.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 700; color: #38bdf8; background: transparent; border: none; }"
+            "QLabel { font-size: 12px; font-weight: 500; color: #94a3b8; background: transparent; border: none; }"
         )
 
-    def _on_drag_finished(self) -> None:
-        if not self.is_compressed:
-            self.donut_canvas.set_active(False)
-            self.donut_box.setStyleSheet(
-                "QFrame#DonutStageBox {"
-                "  background-color: #0d111c;"
-                "  border: 1px dashed #2d3c5e;"
-                "  border-radius: 12px;"
-                "}"
+    def _set_hint_cancelled(self) -> None:
+        self.hint_pill.setText("Cancelled")
+        self.hint_pill.setStyleSheet(
+            "QLabel {"
+            "  background-color: #4c1d2c;"
+            "  color: #fda4af;"
+            "  font-size: 11px;"
+            "  font-weight: 800;"
+            "  border-radius: 5px;"
+            "  padding: 2px 8px;"
+            "  border: none;"
+            "}"
+        )
+        self.hint_status.setText("Release on a target size to compress")
+        self.hint_status.setStyleSheet(
+            "QLabel { font-size: 12px; font-weight: 500; color: #cbd5e1; background: transparent; border: none; }"
+        )
+        self._hint_reset_timer.start(1500)
+
+    def _on_donut_cancelled(self) -> None:
+        self._set_hint_cancelled()
+
+    def _spawn_donut_for_sample(self, sample_key: str, pos_in_stage: QPointF) -> None:
+        self._progress_timer.stop()
+        self._hint_reset_timer.stop()
+        self.select_format(sample_key)
+        preset = SAMPLE_PRESETS[sample_key]
+
+        stage_w = float(max(360, self.sandbox_stage.width()))
+        stage_h = float(max(280, self.sandbox_stage.height()))
+        cx = max(108.0, min(stage_w - 108.0, float(pos_in_stage.x())))
+        cy = max(108.0, min(stage_h - 108.0, float(pos_in_stage.y())))
+
+        self.drag_ghost.setGeometry(self.sandbox_stage.rect())
+        self.donut_overlay.summon_embedded(
+            center_x=cx,
+            center_y=cy,
+            bounds_w=stage_w,
+            bounds_h=stage_h,
+            file_size=int(preset["size_bytes"]),
+            category=str(preset["category"]),
+        )
+        self.drag_ghost.raise_()
+
+    def _on_tile_drag_started(self, sample_key: str, pos_in_stage: QPointF) -> None:
+        self._active_drag_key = sample_key
+        preset = SAMPLE_PRESETS[sample_key]
+        self._spawn_donut_for_sample(sample_key, pos_in_stage)
+        self.drag_ghost.show_ghost(
+            pos_in_stage,
+            badge=str(preset["badge"]),
+            accent_hex=str(preset["accent"]),
+            label=str(preset["filename"]),
+        )
+        self.hint_pill.setText("Drop")
+        self.hint_status.setText("onto any target size  ·  release in center to cancel")
+        self.hint_status.setStyleSheet(
+            "QLabel { font-size: 12px; font-weight: 600; color: #cbd5e1; background: transparent; border: none; }"
+        )
+
+    def _on_tile_drag_moved(self, sample_key: str, pos_in_stage: QPointF) -> None:
+        if self._active_drag_key != sample_key:
+            return
+        self.drag_ghost.move_ghost(pos_in_stage)
+        donut_x = pos_in_stage.x() - float(self.donut_overlay.x())
+        donut_y = pos_in_stage.y() - float(self.donut_overlay.y())
+        self.donut_overlay.select_segment_at(donut_x, donut_y)
+        self.donut_overlay._refresh_hover_labels()
+
+    def _on_tile_drag_finished(self, sample_key: str, pos_in_stage: QPointF) -> None:
+        self.drag_ghost.hide_ghost()
+        if self._active_drag_key != sample_key:
+            return
+        self._active_drag_key = None
+
+        donut_x = pos_in_stage.x() - float(self.donut_overlay.x())
+        donut_y = pos_in_stage.y() - float(self.donut_overlay.y())
+        is_center = self.donut_overlay.is_center_cancel_at(donut_x, donut_y)
+        chosen_seg = None if is_center else self.donut_overlay.select_segment_at(donut_x, donut_y)
+
+        if is_center or chosen_seg is None:
+            self.donut_overlay.cancel_and_dismiss()
+            self._set_hint_cancelled()
+            return
+
+        if chosen_seg.is_custom and (chosen_seg.force_prompt or not self.donut_overlay.custom_configured):
+            self._pending_sample_key = sample_key
+            preset = SAMPLE_PRESETS[sample_key]
+            self.donut_overlay.collapse_radial_ring()
+            self.donut_overlay.open_custom_target_dialog(pending_paths=[Path(str(preset["filename"]))])
+            return
+
+        self._start_compression_sequence(sample_key, chosen_seg.to_drop_override())
+
+    def _on_donut_override_submitted(self, _paths: list, override: object) -> None:
+        sample_key = self._pending_sample_key or self.current_format
+        if isinstance(override, DropTargetOverride):
+            self._start_compression_sequence(sample_key, override)
+
+    def _start_compression_sequence(
+        self,
+        sample_key: str,
+        override: DropTargetOverride,
+        immediate: bool = False,
+    ) -> None:
+        self.select_format(sample_key)
+        self._pending_sample_key = sample_key
+        self._pending_override = override
+        self._progress_value = 5
+
+        if immediate:
+            self._finish_compression_sequence()
+            return
+
+        label = override.label or "Smolifying"
+        self.donut_overlay.set_compressing(5, label)
+        self.hint_pill.setText("SMOL")
+        self.hint_status.setText(f"Compressing {SAMPLE_PRESETS[sample_key]['filename']} → {label}…")
+        self.hint_status.setStyleSheet(
+            "QLabel { font-size: 12px; font-weight: 600; color: #38bdf8; background: transparent; border: none; }"
+        )
+        self._progress_timer.start()
+
+    def _on_progress_tick(self) -> None:
+        self._progress_value = min(100, self._progress_value + 7)
+        label = (
+            self._pending_override.label
+            if (self._pending_override is not None and self._pending_override.label)
+            else "Smolifying"
+        )
+        self.donut_overlay.set_compressing(self._progress_value, label)
+        if self._progress_value >= 100:
+            self._progress_timer.stop()
+            self._finish_compression_sequence()
+
+    def _compute_output_stats(
+        self,
+        sample_key: str,
+        override: DropTargetOverride,
+    ) -> Dict[str, Any]:
+        preset = SAMPLE_PRESETS[sample_key]
+        orig_name = str(preset["filename"])
+        orig_bytes = int(preset["size_bytes"])
+        p = Path(orig_name)
+
+        if override.mode == CompressionMode.SMALLEST:
+            suffix = "_smallest"
+            out_bytes = max(32 * KB_BYTES, int(round(orig_bytes * 0.045)))
+            skipped = False
+            target_label = override.label or "Smallest"
+        else:
+            target_bytes = int(override.target_bytes or (200 * KB_BYTES))
+            suffix = override.size_suffix or format_size_suffix("target_size", target_bytes)
+            target_label = override.label or format_bytes(target_bytes)
+            if target_bytes >= orig_bytes:
+                out_bytes = orig_bytes
+                skipped = True
+            else:
+                # Realistic SMOL output slightly below the requested ceiling
+                out_bytes = max(16 * KB_BYTES, int(round(target_bytes * 0.93)))
+                skipped = False
+
+        base_out = f"{p.stem}{suffix}{p.suffix}"
+        existing_names = {item["output_name"] for item in self.output_items}
+        out_name = base_out
+        counter = 1
+        while out_name in existing_names:
+            out_name = f"{p.stem}{suffix}_{counter}{p.suffix}"
+            counter += 1
+
+        _, _, pct_badge = format_reduction(orig_bytes, out_bytes)
+        out_size_str = format_bytes(out_bytes)
+        stats_text = "Already smaller" if skipped else f"{out_size_str} · {pct_badge}"
+
+        return {
+            "sample_key": sample_key,
+            "badge": str(preset["badge"]),
+            "accent": str(preset["accent"]),
+            "original_name": orig_name,
+            "original_size": str(preset["filesize_str"]),
+            "output_name": out_name,
+            "compressed_size": out_size_str,
+            "reduction": "0%" if skipped else pct_badge,
+            "stats_text": stats_text,
+            "skipped": skipped,
+            "target": target_label,
+            "format": sample_key,
+        }
+
+    def _finish_compression_sequence(self) -> None:
+        sample_key = self._pending_sample_key or self.current_format
+        override = self._pending_override or DropTargetOverride(
+            mode=CompressionMode.TARGET_SIZE,
+            target_bytes=200 * KB_BYTES,
+            label="200 KB",
+            size_suffix="_200KB",
+        )
+        result = self._compute_output_stats(sample_key, override)
+        self.last_result = result
+        self.output_items.append(result)
+        self.is_compressed = True
+
+        # Ensure donut is visible & positioned if invoked programmatically without prior drag
+        if not self.donut_overlay.isVisible():
+            stage_w = float(max(360, self.sandbox_stage.width()))
+            stage_h = float(max(280, self.sandbox_stage.height()))
+            self.donut_overlay.summon_embedded(
+                center_x=stage_w * 0.5,
+                center_y=stage_h * 0.35,
+                bounds_w=stage_w,
+                bounds_h=stage_h,
+                file_size=int(SAMPLE_PRESETS[sample_key]["size_bytes"]),
+                category=str(SAMPLE_PRESETS[sample_key]["category"]),
             )
 
+        if result["skipped"]:
+            self.donut_overlay.show_outcome(
+                DonutState.SUCCESS,
+                "Already smol",
+                "Skipped",
+                auto_hide_ms=850,
+            )
+        else:
+            # SMOL's green checkmark completion state (title="" draws the signature ✓)
+            self.donut_overlay.show_outcome(
+                DonutState.SUCCESS,
+                "",
+                "",
+                auto_hide_ms=850,
+            )
+
+        chip = CompressedOutputChip(
+            badge_text=str(result["badge"]),
+            accent_hex=str(result["accent"]),
+            output_name=str(result["output_name"]),
+            stats_text=str(result["stats_text"]),
+            skipped=bool(result["skipped"]),
+            parent=self.output_list_widget,
+        )
+        self.output_flow.addWidget(chip)
+        self.output_stack.setCurrentWidget(self.output_scroll)
+
+        self.hint_pill.setText("Done ✓")
+        self.hint_pill.setStyleSheet(
+            "QLabel {"
+            "  background-color: #065f46;"
+            "  color: #ecfdf5;"
+            "  font-size: 11px;"
+            "  font-weight: 800;"
+            "  border-radius: 5px;"
+            "  padding: 2px 8px;"
+            "  border: none;"
+            "}"
+        )
+        self.hint_status.setText("Compressed! Drag another sample file or click Continue.")
+        self.hint_status.setStyleSheet(
+            "QLabel { font-size: 12px; font-weight: 600; color: #34d399; background: transparent; border: none; }"
+        )
+        self._hint_reset_timer.start(2200)
+        self.compression_completed.emit(result)
+
+    # Support native QDrag/QDrop onto the sandbox stage as well
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # type: ignore[override]
-        self._on_drag_started()
+        pos = QPointF(event.pos())
+        self._spawn_donut_for_sample(self.current_format, pos)
         event.acceptProposedAction()
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:  # type: ignore[override]
+        pos = QPointF(event.pos())
+        dx = pos.x() - float(self.donut_overlay.x())
+        dy = pos.y() - float(self.donut_overlay.y())
+        self.donut_overlay.select_segment_at(dx, dy)
+        self.donut_overlay._refresh_hover_labels()
         event.acceptProposedAction()
 
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:  # type: ignore[override]
+        self.donut_overlay.hide_overlay()
+        event.accept()
+
     def dropEvent(self, event: QDropEvent) -> None:  # type: ignore[override]
+        pos = QPointF(event.pos())
+        dx = pos.x() - float(self.donut_overlay.x())
+        dy = pos.y() - float(self.donut_overlay.y())
+        is_center = self.donut_overlay.is_center_cancel_at(dx, dy)
+        chosen_seg = None if is_center else self.donut_overlay.select_segment_at(dx, dy)
         event.acceptProposedAction()
-        info = SAMPLE_PRESETS[self.current_format]["targets"][0]
-        self.trigger_compression(info[0], info[1], info[2])
+        if is_center or chosen_seg is None:
+            self.donut_overlay.cancel_and_dismiss()
+            self._set_hint_cancelled()
+            return
+        self._start_compression_sequence(self.current_format, chosen_seg.to_drop_override())
 
     def trigger_compression(
         self,
         target_label: str,
-        target_size: str,
-        reduction_pct: str,
-        from_demo: bool = False,
+        target_bytes: Optional[int] = None,
+        immediate: bool = True,
     ) -> None:
-        """Show realistic compression result beside the original file."""
-        if not from_demo:
-            self.stop_auto_demo()
-        self.is_compressed = True
-        sample_info = SAMPLE_PRESETS[self.current_format]
-        orig_name = sample_info["filename"]
-        orig_size = sample_info["filesize_str"]
-
-        p_stem = Path(orig_name).stem
-        p_ext = Path(orig_name).suffix
-        clean_target = target_label.lower().replace(" ", "")
-        out_name = f"{p_stem}_{clean_target}{p_ext}"
-
-        self.last_result = {
-            "original_name": orig_name,
-            "original_size": orig_size,
-            "output_name": out_name,
-            "compressed_size": target_size,
-            "reduction": reduction_pct,
-            "target": target_label,
-            "duration": "0.04s",
-            "format": self.current_format,
-        }
-
-        self.orig_name_lbl.setText(orig_name)
-        self.orig_size_lbl.setText(f"{orig_size} · Original (untouched)")
-
-        self.comp_name_lbl.setText(out_name)
-        self.comp_size_lbl.setText(f"{target_size} ({reduction_pct}) · Saved beside original")
-
-        self.bottom_stack.setCurrentWidget(self.result_card)
-        self.donut_canvas.set_active(False)
-        self.donut_canvas.set_success(True)
-        self.donut_box.setStyleSheet(
-            "QFrame#DonutStageBox {"
-            "  background-color: #0d191a;"
-            "  border: 1px solid #10b981;"
-            "  border-radius: 12px;"
-            "}"
+        """Programmatic helper to simulate dropping the current sample onto a target."""
+        clean = target_label.strip().lower()
+        mode = CompressionMode.SMALLEST if clean == "smallest" else CompressionMode.TARGET_SIZE
+        resolved_bytes = target_bytes
+        if mode == CompressionMode.TARGET_SIZE and resolved_bytes is None:
+            for seg in self.donut_overlay.segments:
+                if seg.label.lower() == clean and seg.target_bytes is not None:
+                    resolved_bytes = seg.target_bytes
+                    break
+            if resolved_bytes is None:
+                if clean.endswith("mb"):
+                    resolved_bytes = int(float(clean[:-2].strip()) * MB_BYTES)
+                elif clean.endswith("kb"):
+                    resolved_bytes = int(float(clean[:-2].strip()) * KB_BYTES)
+                else:
+                    resolved_bytes = 200 * KB_BYTES
+        suffix = format_size_suffix(mode.value, resolved_bytes)
+        override = DropTargetOverride(
+            mode=mode,
+            target_bytes=resolved_bytes,
+            label=target_label,
+            size_suffix=suffix,
         )
-        if from_demo:
-            self.hint_status.setText("Demo complete! Now drag the sample card yourself (no Ctrl needed).")
-            self.hint_status.setStyleSheet(
-                "QLabel { font-size: 12px; font-weight: 700; color: #34d399; background: transparent; border: none; }"
-            )
-        else:
-            self.hint_status.setText("Compressed! Try another sample format or click Continue.")
-            self.hint_status.setStyleSheet(
-                "QLabel { font-size: 12px; font-weight: 700; color: #34d399; background: transparent; border: none; }"
-            )
-        self.compression_completed.emit(self.last_result)
+        self._start_compression_sequence(self.current_format, override, immediate=immediate)
 
     def reset_demo(self) -> None:
-        """Reset output state so the user can test another target or format."""
+        """Reset output chips and donut state."""
+        self._progress_timer.stop()
+        self._hint_reset_timer.stop()
+        self.drag_ghost.hide_ghost()
+        self.donut_overlay.hide_overlay()
         self.is_compressed = False
-        self.bottom_stack.setCurrentWidget(self.waiting_card)
-        self.donut_canvas.set_success(False)
-        self.donut_canvas.set_active(False)
-        self.donut_canvas.set_hovered_index(None)
-        self.donut_box.setStyleSheet(
-            "QFrame#DonutStageBox {"
-            "  background-color: #0d111c;"
-            "  border: 1px dashed #2d3c5e;"
-            "  border-radius: 12px;"
-            "}"
-        )
-        self.hint_status.setText("Drag the sample file onto any radial donut target.")
-        self.hint_status.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 600; color: #e2e8f0; background: transparent; border: none; }"
-        )
-
-    # -------------------------------------------------------------------------
-    # Auto-Demo Animation (file drag -> donut blooms -> drop -> result)
-    # -------------------------------------------------------------------------
-    def toggle_auto_demo(self) -> None:
-        if self.is_demo_running:
-            self.stop_auto_demo()
-        else:
-            self.play_auto_demo()
-
-    def play_auto_demo(self) -> None:
-        """Start the smooth automated drag -> radial donut -> drop demonstration."""
-        self.reset_demo()
-        self.is_demo_running = True
-        self.demo_toggle_btn.setText("⏸ Stop Demo")
-        self._auto_demo_tick_idx = 0
-        self._auto_demo_timer.start(140)
-
-    def stop_auto_demo(self) -> None:
-        if self.is_demo_running:
-            self._auto_demo_timer.stop()
-            self.is_demo_running = False
-            self.demo_toggle_btn.setText("▶ Replay Demo")
-            self.sample_file.set_highlighted(False)
-            self.donut_canvas.set_demo_ghost(False)
-            self.donut_canvas.set_hovered_index(None)
-            if not self.is_compressed:
-                self.donut_canvas.set_active(False)
-
-    def _on_auto_demo_tick(self) -> None:
-        self._auto_demo_tick_idx += 1
-        tick = self._auto_demo_tick_idx
-        sample_name = SAMPLE_PRESETS[self.current_format]["filename"]
-
-        # Total ~20 ticks (~2.8s):
-        # 1..3: highlight sample card & activate donut
-        # 4..13: glide ghost file toward Top petal (index 0)
-        # 14..17: hover & highlight Top petal
-        # 18: drop & show result
-        w = float(max(340, self.donut_canvas.width()))
-        h = float(max(268, self.donut_canvas.height()))
-        start_pt = QPointF(24.0, h * 0.52)
-        end_pt = self.donut_canvas._petal_anchor_point(0)
-
-        if tick <= 3:
-            self.sample_file.set_highlighted(True)
-            self.donut_canvas.set_active(True)
-            self.donut_box.setStyleSheet(
-                "QFrame#DonutStageBox {"
-                "  background-color: #11192e;"
-                "  border: 2px solid #38bdf8;"
-                "  border-radius: 12px;"
-                "}"
-            )
-            self.hint_status.setText("Demo 1/3: Dragging sample file opens the radial donut...")
-            self.hint_status.setStyleSheet(
-                "QLabel { font-size: 12px; font-weight: 700; color: #38bdf8; background: transparent; border: none; }"
-            )
-            self.donut_canvas.set_demo_ghost(True, start_pt, sample_name)
-        elif tick <= 13:
-            t = (tick - 3) / 10.0
-            # Ease-out cubic
-            ease = 1.0 - (1.0 - t) ** 3
-            pos = QPointF(
-                start_pt.x() + (end_pt.x() - start_pt.x()) * ease,
-                start_pt.y() + (end_pt.y() - start_pt.y()) * ease,
-            )
-            self.donut_canvas.set_demo_ghost(True, pos, sample_name)
-            if tick == 7:
-                self.hint_status.setText("Demo 2/3: Hovering over a target size petal...")
-                self.hint_status.setStyleSheet(
-                    "QLabel { font-size: 12px; font-weight: 700; color: #818cf8; background: transparent; border: none; }"
-                )
-        elif tick <= 17:
-            self.donut_canvas.set_demo_ghost(True, end_pt, sample_name)
-            self.donut_canvas.set_hovered_index(0)
-            self.hint_status.setText("Demo 2/3: Target petal highlighted — releasing to drop...")
-            self.hint_status.setStyleSheet(
-                "QLabel { font-size: 12px; font-weight: 700; color: #34d399; background: transparent; border: none; }"
-            )
-        else:
-            self.donut_canvas.set_demo_ghost(False)
-            self.donut_canvas.set_hovered_index(None)
-            self.sample_file.set_highlighted(False)
-            info = SAMPLE_PRESETS[self.current_format]["targets"][0]
-            self.trigger_compression(info[0], info[1], info[2], from_demo=True)
-            self.stop_auto_demo()
+        self.last_result = {}
+        self.output_items.clear()
+        while self.output_flow.count():
+            item = self.output_flow.takeAt(0)
+            if item is not None and item.widget() is not None:
+                item.widget().deleteLater()
+        self.output_stack.setCurrentWidget(self.empty_output_lbl)
+        self._reset_hint_idle()
 
 
 class OnboardingView(QDialog):
@@ -1230,8 +1191,8 @@ class OnboardingView(QDialog):
         load_brand_fonts()
         self.setWindowTitle("Welcome to SMOL")
         self.setObjectName("OnboardingView")
-        self.setMinimumSize(820, 620)
-        self.resize(840, 640)
+        self.setMinimumSize(780, 560)
+        self.resize(820, 600)
         app_inst = QApplication.instance()
         if app_inst is not None and not app_inst.windowIcon().isNull():
             self.setWindowIcon(app_inst.windowIcon())
@@ -1278,7 +1239,6 @@ class OnboardingView(QDialog):
         layout.setSpacing(18)
         layout.addStretch(1)
 
-        # Centered Brand Lockup (Donut Mark + Centered SMOL Wordmark)
         logo_box = QHBoxLayout()
         logo_box.addStretch(1)
         self.entry_donut = BrandDonutMark(size=78)
@@ -1295,7 +1255,6 @@ class OnboardingView(QDialog):
         title_box.addStretch(1)
         layout.addLayout(title_box)
 
-        # Tagline
         tagline = QLabel("Hold. Drag. Drop. SMOL.")
         tagline.setAlignment(Qt.AlignCenter)
         tagline.setStyleSheet(
@@ -1303,7 +1262,6 @@ class OnboardingView(QDialog):
         )
         layout.addWidget(tagline)
 
-        # Concise value proposition
         value_desc = QLabel(
             "The instant, local-first file compressor.\n"
             "Shrink images, PDFs, Office docs, videos, and archives right from your cursor.\n"
@@ -1318,7 +1276,6 @@ class OnboardingView(QDialog):
 
         layout.addSpacing(8)
 
-        # Crisp highlight pills (non-clipped, no emoji fallback glyphs)
         pill_row = QHBoxLayout()
         pill_row.setSpacing(12)
         pill_row.addStretch(1)
@@ -1358,7 +1315,6 @@ class OnboardingView(QDialog):
 
         layout.addSpacing(14)
 
-        # Primary Get Started action button
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
         self.get_started_btn = QPushButton("Get Started  →")
@@ -1388,48 +1344,20 @@ class OnboardingView(QDialog):
 
     def _go_to_tutorial(self) -> None:
         self.stack.setCurrentIndex(1)
-        QTimer.singleShot(320, self.arena.play_auto_demo)
 
     def _build_tutorial_page(self) -> QWidget:
         page = QWidget()
         page.setObjectName("TutorialPage")
         page.setStyleSheet("QWidget#TutorialPage { background-color: #0b0f19; }")
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(28, 22, 28, 20)
-        layout.setSpacing(12)
-
-        # Header
-        hdr_row = QHBoxLayout()
-        hdr_row.setSpacing(12)
-        hdr_mark = BrandDonutMark(size=36)
-        hdr_row.addWidget(hdr_mark)
-
-        title_col = QVBoxLayout()
-        title_col.setSpacing(2)
-        tut_title = QLabel("Interactive Donut Tutorial")
-        tut_title.setStyleSheet(
-            "QLabel { font-size: 18px; font-weight: 800; color: #f8fafc; background: transparent; border: none; }"
-        )
-        title_col.addWidget(tut_title)
+        layout.setContentsMargins(32, 26, 32, 22)
+        layout.setSpacing(16)
 
         trigger_key = str(self._config.get("trigger_key", "ctrl"))
-        trigger_lbl = format_trigger_key_label(trigger_key)
-        tut_sub = QLabel(
-            f"Watch the quick demo or drag a sample file directly into the donut — no <b>{trigger_lbl}</b> needed here."
-        )
-        tut_sub.setStyleSheet(
-            "QLabel { font-size: 12px; color: #94a3b8; background: transparent; border: none; }"
-        )
-        title_col.addWidget(tut_sub)
-        hdr_row.addLayout(title_col, 1)
-        layout.addLayout(hdr_row)
-
-        # Interactive Arena
         self.arena = InteractiveDonutArena(trigger_key=trigger_key, parent=self)
         self.arena.compression_completed.connect(self._on_tutorial_compressed)
         layout.addWidget(self.arena, 1)
 
-        # Footer actions
         footer = QHBoxLayout()
         footer.setSpacing(12)
 
@@ -1476,11 +1404,11 @@ class OnboardingView(QDialog):
         return page
 
     def _go_back_to_entry(self) -> None:
-        self.arena.stop_auto_demo()
+        self.arena.donut_overlay.hide_overlay()
         self.stack.setCurrentIndex(0)
 
     def _go_to_final(self) -> None:
-        self.arena.stop_auto_demo()
+        self.arena.donut_overlay.hide_overlay()
         self.stack.setCurrentIndex(2)
 
     def _build_final_page(self) -> QWidget:
@@ -1492,7 +1420,6 @@ class OnboardingView(QDialog):
         layout.setSpacing(20)
         layout.addStretch(1)
 
-        # Celebratory Brand Donut Mark
         badge_row = QHBoxLayout()
         badge_row.addStretch(1)
         badge_icon = BrandDonutMark(size=72)
@@ -1561,7 +1488,6 @@ class OnboardingView(QDialog):
 
         layout.addSpacing(12)
 
-        # Centered 'Start using SMOL ->' button
         start_row = QHBoxLayout()
         start_row.addStretch(1)
         self.start_btn = QPushButton("Start using SMOL  →")
@@ -1589,7 +1515,7 @@ class OnboardingView(QDialog):
         layout.addStretch(1)
         return page
 
-    def _on_tutorial_compressed(self, result: Dict[str, Any]) -> None:
+    def _on_tutorial_compressed(self, _result: Dict[str, Any]) -> None:
         """When compression succeeds in tutorial, highlight Continue button."""
         self.tutorial_next_btn.setStyleSheet(
             "QPushButton {"
@@ -1608,15 +1534,7 @@ class OnboardingView(QDialog):
 
     def simulate_tutorial_drop(self, target_label: str = "200 KB") -> None:
         """Helper to programmatically simulate tutorial drop for testing."""
-        info = SAMPLE_PRESETS[self.arena.current_format]
-        chosen_match = None
-        for t in info["targets"]:
-            if t[0].lower() == target_label.lower():
-                chosen_match = t
-                break
-        if chosen_match is None:
-            chosen_match = (target_label, "184.2 KB", "-95.6%")
-        self.arena.trigger_compression(chosen_match[0], chosen_match[1], chosen_match[2])
+        self.arena.trigger_compression(target_label, immediate=True)
 
     def updated_config(self) -> Dict[str, Any]:
         """Return updated config marking first_run_completed = True."""

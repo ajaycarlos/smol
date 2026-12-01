@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "smol"
-version = "2.5.0"
+version = "3.0.0"
 description = "Hold. Drag. Drop. SMOL. - A lightweight, local-first desktop file-compression utility."
 readme = "README.md"
 requires-python = ">=3.8"
