@@ -12,6 +12,7 @@ import tempfile
 from typing import Any, Dict, Optional
 
 from smol.config.defaults import (
+    CLOSE_BEHAVIORS,
     COMPRESSION_MODES,
     DEFAULT_CONFIG,
     DEFAULT_CUSTOM_TARGET,
@@ -255,10 +256,33 @@ def sanitize_config(data: Dict[str, Any]) -> Dict[str, Any]:
 
     merged["output_directory"] = str(merged.get("output_directory", "") or "").strip()
     merged["show_notifications"] = bool(merged.get("show_notifications", True))
+    merged["enable_sounds"] = bool(merged.get("enable_sounds", True))
+    merged["launch_on_login"] = bool(merged.get("launch_on_login", False))
+    close_behav = str(merged.get("close_behavior", "tray")).lower()
+    merged["close_behavior"] = close_behav if close_behav in CLOSE_BEHAVIORS else "tray"
+    merged["keep_history"] = bool(merged.get("keep_history", True))
+    try:
+        hist_lim = int(merged.get("history_limit", 100))
+    except (TypeError, ValueError):
+        hist_lim = 100
+    merged["history_limit"] = max(10, min(500, hist_lim))
+    merged["watch_folder_enabled"] = bool(merged.get("watch_folder_enabled", False))
+    merged["watch_folder_path"] = str(merged.get("watch_folder_path", "") or "").strip()
+    merged["safe_replace_original"] = bool(merged.get("safe_replace_original", False))
     merged["first_run_completed"] = bool(merged.get("first_run_completed", False))
 
     theme = str(merged.get("theme", "auto")).lower()
     merged["theme"] = theme if theme in ("auto", "dark", "light") else "auto"
+
+    raw_accent = str(merged.get("accent_color", "#6366f1") or "#6366f1").strip().lower()
+    if raw_accent.startswith("#") and len(raw_accent) in (4, 7):
+        valid_hex = all(ch in "0123456789abcdef" for ch in raw_accent[1:])
+        merged["accent_color"] = raw_accent if valid_hex else "#6366f1"
+    else:
+        merged["accent_color"] = "#6366f1"
+
+    merged["reduce_animations"] = bool(merged.get("reduce_animations", False))
+    merged["sidebar_collapsed"] = bool(merged.get("sidebar_collapsed", False))
 
     try:
         concurrency = int(merged.get("batch_concurrency", 2))

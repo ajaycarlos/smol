@@ -23,7 +23,8 @@ from smol.ui.donut_overlay import DonutOverlay, DonutState
 from smol.ui.main_window import MainWindow
 from smol.ui.onboarding_view import OnboardingView
 from smol.ui.preferences_view import PreferencesView
-from smol.ui.theme import build_stylesheet
+from smol.ui.theme import apply_app_theme
+from smol.utils.autostart import set_autostart_enabled
 from smol.utils.file_ops import GLOBAL_TEMP_MANAGER
 from smol.utils.formatting import format_bytes, format_reduction
 from smol.utils.resources import get_asset_path, load_brand_fonts
@@ -131,6 +132,7 @@ class AppController(QObject):
             size_scale=float(self.config.get("donut_scale", DEFAULT_DONUT_SCALE)),
         )
         self.donut.set_enable_sounds(bool(self.config.get("enable_sounds", True)))
+        self.donut.set_reduce_animations(bool(self.config.get("reduce_animations", False)))
         saved_pos = self.config.get("donut_position")
         saved_offset = self.config.get("donut_core_offset")
         core_offset = (
@@ -193,6 +195,8 @@ class AppController(QObject):
         self.main_window.onboarding_requested.connect(self.open_onboarding)
         self.main_window.summon_donut_requested.connect(self.toggle_donut_manual)
         self.main_window.reset_donut_position_requested.connect(self._reset_donut_position)
+        self.main_window.retry_hooks_requested.connect(self.reinitialize_key_listener)
+        self.main_window.files_dropped.connect(self.enqueue_files)
         self.main_window.config_updated.connect(self._apply_updated_config)
         self.main_window.minimized_to_tray.connect(self._on_main_window_minimized_to_tray)
         self.main_window.quit_requested.connect(self.quit_application)
@@ -200,6 +204,7 @@ class AppController(QObject):
         self.main_window.clipboard_compress_requested.connect(lambda: self.compress_clipboard_image())
         self.main_window.undo_requested.connect(self.undo_last_replacement)
         self.main_window.queue_view.cancel_requested.connect(self.cancel_active_batch)
+        self.main_window.results_view.results_cleared.connect(self._on_results_cleared)
 
         self.app.aboutToQuit.connect(self.stop)
 
@@ -398,7 +403,12 @@ class AppController(QObject):
 
     def _apply_theme(self) -> None:
         theme = str(self.config.get("theme", "auto"))
-        self.app.setStyleSheet(build_stylesheet(theme))
+        accent = self.config.get("accent_color")
+        apply_app_theme(self.app, theme, accent_color=accent)
+
+    def _on_results_cleared(self) -> None:
+        self._recent_jobs.clear()
+        self._update_tray_recent_menu()
 
     def _apply_app_icon(self) -> None:
         icon = QIcon()
@@ -705,13 +715,22 @@ class AppController(QObject):
         self._apply_updated_config(updated)
 
     def _apply_updated_config(self, new_config: Dict[str, Any]) -> None:
+        prev_autostart = bool(self.config.get("launch_on_login", False))
         self.config = self.config_store.save(new_config)
+        new_autostart = bool(self.config.get("launch_on_login", False))
+        if new_autostart != prev_autostart:
+            set_autostart_enabled(new_autostart)
+
         self.pipeline.update_config(self.config)
         self.key_listener.set_target_key(str(self.config.get("trigger_key", "ctrl")))
         self.key_listener.set_dwell_ms(int(self.config.get("dwell_ms", DEFAULT_DWELL_MS)))
         self.donut.set_trigger_key(str(self.config.get("trigger_key", "ctrl")))
         self.donut.set_size_scale(float(self.config.get("donut_scale", DEFAULT_DONUT_SCALE)))
         self.donut.set_enable_sounds(bool(self.config.get("enable_sounds", True)))
+        self.donut.set_reduce_animations(bool(self.config.get("reduce_animations", False)))
+        if not bool(self.config.get("keep_history", True)):
+            self._recent_jobs.clear()
+            self._update_tray_recent_menu()
         self._sync_donut_custom_target()
         if self._service_active:
             self._sync_folder_watcher()
@@ -940,9 +959,10 @@ class AppController(QObject):
         self.main_window.results_view.add_results(jobs)
         self.main_window.switch_to_results_tab()
 
-        for job in jobs:
-            if job.status in (JobStatus.SUCCESS, JobStatus.SKIPPED):
-                self._recent_jobs.appendleft(job)
+        if bool(self.config.get("keep_history", True)):
+            for job in jobs:
+                if job.status in (JobStatus.SUCCESS, JobStatus.SKIPPED):
+                    self._recent_jobs.appendleft(job)
         self._update_tray_recent_menu()
 
         self._present_batch_outcome(jobs)

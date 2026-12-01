@@ -1,0 +1,290 @@
+"""Tests for SMOL v4.0.0 desktop UI redesign, Light/Dark theme consistency, and polish."""
+
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from PyQt5.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
+from PyQt5.QtGui import QColor, QDragEnterEvent, QDropEvent, QPalette
+from PyQt5.QtWidgets import QApplication
+
+from smol import __version__
+from smol.app_controller import AppController
+from smol.config.store import ConfigStore
+from smol.core.models import CompressionJob, FileType, JobStatus
+from smol.ui.onboarding_view import OnboardingView
+from smol.ui.theme import (
+    ACCENT_PRESETS,
+    DARK_PALETTE,
+    LIGHT_PALETTE,
+    build_qpalette,
+    build_stylesheet,
+    get_theme_palette,
+)
+from smol.utils.autostart import get_linux_autostart_path, is_autostart_enabled, set_autostart_enabled
+
+
+def _get_qapp() -> QApplication:
+    app = QApplication.instance()
+    if app is None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        app = QApplication([])
+    return app  # type: ignore[return-value]
+
+
+def _relative_luminance(hex_color: str) -> float:
+    c = QColor(hex_color)
+    channels = []
+    for raw in (c.redF(), c.greenF(), c.blueF()):
+        if raw <= 0.03928:
+            channels.append(raw / 12.92)
+        else:
+            channels.append(((raw + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def _contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    l1 = _relative_luminance(fg_hex)
+    l2 = _relative_luminance(bg_hex)
+    lighter = max(l1, l2)
+    darker = min(l1, l2)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+class TestV4UIAndThemes(unittest.TestCase):
+    def setUp(self) -> None:
+        self.app = _get_qapp()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_dark_and_light_palettes_meet_contrast_requirements(self) -> None:
+        for base_mode in ("dark", "light"):
+            for preset_id, _label, dark_hex, _light_hex in ACCENT_PRESETS:
+                p = get_theme_palette(base_mode, accent_color=dark_hex)
+                self.assertEqual(p.mode, base_mode)
+
+                # Primary and secondary text must be crisp (>= 7.0:1) across all surfaces
+                for bg in (p.window_bg, p.sidebar_bg, p.card_bg, p.card_alt_bg, p.input_bg):
+                    self.assertGreaterEqual(
+                        _contrast_ratio(p.text_primary, bg),
+                        7.0,
+                        f"Low primary contrast in {base_mode}/{preset_id} on {bg}",
+                    )
+                    self.assertGreaterEqual(
+                        _contrast_ratio(p.text_secondary, bg),
+                        5.0,
+                        f"Low secondary contrast in {base_mode}/{preset_id} on {bg}",
+                    )
+                    self.assertGreaterEqual(
+                        _contrast_ratio(p.text_muted, bg),
+                        4.2,
+                        f"Low muted contrast in {base_mode}/{preset_id} on {bg}",
+                    )
+
+                # Semantic pills & badges must remain legible in both Dark and Light modes
+                for fg, bg in (
+                    (p.success, p.success_bg),
+                    (p.info, p.info_bg),
+                    (p.warning, p.warning_bg),
+                    (p.error, p.error_bg),
+                    (p.text_on_accent, p.accent),
+                    (p.text_primary, p.accent_soft),
+                ):
+                    self.assertGreaterEqual(
+                        _contrast_ratio(fg, bg),
+                        4.5,
+                        f"Low semantic contrast in {base_mode}/{preset_id}: {fg} on {bg}",
+                    )
+
+    def test_qpalette_and_stylesheet_cover_popups_menus_and_controls(self) -> None:
+        for mode, expected_pal in (("dark", DARK_PALETTE), ("light", LIGHT_PALETTE)):
+            qpal = build_qpalette(mode)
+            self.assertEqual(qpal.color(QPalette.Window).name(), QColor(expected_pal.window_bg).name())
+            self.assertEqual(qpal.color(QPalette.WindowText).name(), QColor(expected_pal.text_primary).name())
+            self.assertEqual(qpal.color(QPalette.Base).name(), QColor(expected_pal.card_bg).name())
+            self.assertEqual(qpal.color(QPalette.Text).name(), QColor(expected_pal.text_primary).name())
+            self.assertEqual(qpal.color(QPalette.ToolTipText).name(), QColor(expected_pal.text_primary).name())
+
+            qss = build_stylesheet(mode)
+            for selector in (
+                "QComboBox QAbstractItemView",
+                "QMenu::item",
+                "QToolTip",
+                "QCheckBox::indicator",
+                "QRadioButton::indicator",
+                "QPushButton#NavButton",
+                "QFrame#HomeDropCard",
+                "QScrollBar:vertical",
+            ):
+                self.assertIn(selector, qss)
+
+    def test_live_theme_and_accent_switching_updates_all_widgets(self) -> None:
+        store = ConfigStore(self.root / "theme_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        self.addCleanup(controller.stop)
+        controller.start(show_window=False)
+
+        mw = controller.main_window
+        sample_img = self.root / "pic.png"
+        from PIL import Image
+        Image.new("RGB", (32, 32), (80, 120, 220)).save(str(sample_img), "PNG")
+        sample_job = CompressionJob(
+            source_path=sample_img,
+            output_path=sample_img,
+            file_type=FileType.IMAGE,
+            original_size=40000,
+            compressed_size=12000,
+            status=JobStatus.SUCCESS,
+            metadata={"replaced_original": True},
+        )
+        mw.results_view.add_results([sample_job])
+        mw.queue_view.set_jobs([sample_job])
+
+        # Switch Dark -> Light with Emerald accent, then back to Dark
+        mw._select_theme_mode("light")
+        mw._select_accent("#10b981")
+        self.app.processEvents()
+        self.assertEqual(controller.config["theme"], "light")
+        self.assertEqual(controller.config["accent_color"], "#10b981")
+        self.assertEqual(mw._palette.mode, "light")
+        self.assertEqual(mw.results_view._palette.mode, "light")
+        self.assertEqual(mw.queue_view._palette.mode, "light")
+        self.assertEqual(mw.about_engine_health._palette.mode, "light")
+        self.assertEqual(mw.theme_preview_donut._palette.mode, "light")
+
+        # Repaint all pages in Light mode offscreen cleanly
+        for idx in range(mw.stack.count()):
+            mw._nav_buttons[idx].click()
+            self.app.processEvents()
+            mw.grab()
+
+        # Verify OnboardingView renders cleanly in Light mode as well
+        onboarding = OnboardingView(controller.config)
+        self.addCleanup(onboarding.close)
+        self.assertEqual(onboarding._palette.mode, "light")
+        onboarding.grab()
+        onboarding.get_started_btn.click()
+        onboarding.grab()
+
+        # Switch back to Dark + Indigo
+        mw._select_theme_mode("dark")
+        mw._select_accent("#6366f1")
+        self.app.processEvents()
+        self.assertEqual(mw._palette.mode, "dark")
+        self.assertEqual(mw.results_view._palette.mode, "dark")
+
+    def test_reduce_animations_and_general_settings_roundtrip(self) -> None:
+        store = ConfigStore(self.root / "general_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        self.addCleanup(controller.stop)
+        controller.start(show_window=False)
+
+        mw = controller.main_window
+        mw.reduce_animations_chk.setChecked(True)
+        self.assertTrue(controller.config["reduce_animations"])
+        self.assertTrue(mw._reduce_animations)
+        self.assertTrue(mw.stack._reduce_animations)
+        self.assertTrue(mw.results_view._reduce_animations)
+        self.assertTrue(controller.donut._reduce_animations)
+
+        # Toggle launch_on_login -> invokes autostart helper only on change
+        with patch("smol.app_controller.set_autostart_enabled") as mock_auto:
+            mw.launch_login_switch.setChecked(True)
+            mock_auto.assert_called_once_with(True)
+
+        # History limit & clear syncs with tray recent menu
+        mw.history_limit_spin.setValue(25)
+        self.assertEqual(controller.config["history_limit"], 25)
+
+        sample = self.root / "hist.png"
+        from PIL import Image
+        Image.new("RGB", (16, 16), (40, 160, 120)).save(str(sample), "PNG")
+        job = CompressionJob(
+            source_path=sample,
+            output_path=sample,
+            file_type=FileType.IMAGE,
+            original_size=5000,
+            compressed_size=2000,
+            status=JobStatus.SUCCESS,
+        )
+        controller._recent_jobs.appendleft(job)
+        mw.results_view.add_results([job])
+        self.assertEqual(mw.results_view.item_count, 1)
+        mw.results_view.clear_btn.click()
+        self.assertEqual(mw.results_view.item_count, 0)
+        self.assertEqual(len(controller._recent_jobs), 0)
+
+        # Close behavior = "quit" emits quit_requested instead of hiding to tray
+        mw.set_hide_on_close(True)
+        idx_quit = mw.close_behavior_combo.findData("quit")
+        mw.close_behavior_combo.setCurrentIndex(idx_quit)
+        quit_calls = []
+        mw.quit_requested.connect(lambda: quit_calls.append(True))
+        mw.show()
+        mw.close()
+        self.assertEqual(quit_calls, [True])
+
+    def test_home_drop_card_accepts_supported_and_rejects_unsupported(self) -> None:
+        store = ConfigStore(self.root / "home_drop.json")
+        controller = AppController(self.app, config_store=store)
+        self.addCleanup(controller.stop)
+        controller.start(show_window=False)
+
+        card = controller.main_window.home_drop_card
+        dropped = []
+        card.files_dropped.connect(lambda paths: dropped.extend(paths))
+
+        bad_txt = self.root / "note.txt"
+        bad_txt.write_text("hello", encoding="utf-8")
+        bad_mime = QMimeData()
+        bad_mime.setUrls([QUrl.fromLocalFile(str(bad_txt))])
+        bad_enter = QDragEnterEvent(QPoint(20, 20), Qt.CopyAction, bad_mime, Qt.LeftButton, Qt.NoModifier)
+        card.dragEnterEvent(bad_enter)
+        self.assertFalse(bad_enter.isAccepted())
+
+        good_png = self.root / "photo.png"
+        good_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+        good_mime = QMimeData()
+        good_mime.setUrls([QUrl.fromLocalFile(str(good_png))])
+        good_enter = QDragEnterEvent(QPoint(20, 20), Qt.CopyAction, good_mime, Qt.LeftButton, Qt.NoModifier)
+        card.dragEnterEvent(good_enter)
+        self.assertTrue(good_enter.isAccepted())
+
+        good_drop = QDropEvent(QPoint(20, 20), Qt.CopyAction, good_mime, Qt.LeftButton, Qt.NoModifier)
+        with patch.object(controller, "enqueue_files"):
+            card.dropEvent(good_drop)
+        self.assertTrue(good_drop.isAccepted())
+        self.assertEqual(dropped, [good_png])
+
+    def test_about_page_owner_website_and_autostart_helper(self) -> None:
+        from PyQt5.QtWidgets import QLabel
+
+        store = ConfigStore(self.root / "about_cfg.json")
+        controller = AppController(self.app, config_store=store)
+        self.addCleanup(controller.stop)
+        controller.start(show_window=False)
+
+        about_texts = " ".join(lbl.text() for lbl in controller.main_window.about_page.findChildren(QLabel))
+        self.assertIn("ajaycarlos", about_texts)
+        self.assertIn("ajaycarlos.is-a.dev", about_texts)
+        self.assertIn(f"v{__version__}", about_texts)
+
+        if os.name == "posix":
+            cfg_home = self.root / "xdg_cfg"
+            self.assertFalse(is_autostart_enabled(cfg_home))
+            self.assertTrue(set_autostart_enabled(True, cfg_home))
+            desktop_file = get_linux_autostart_path(cfg_home)
+            self.assertTrue(desktop_file.is_file())
+            self.assertIn("SMOL", desktop_file.read_text(encoding="utf-8"))
+            self.assertTrue(is_autostart_enabled(cfg_home))
+            self.assertTrue(set_autostart_enabled(False, cfg_home))
+            self.assertFalse(desktop_file.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

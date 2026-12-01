@@ -96,6 +96,8 @@ DEFAULT_CUSTOM_TARGET: Dict[str, Any] = {
     "configured": False,
 }
 
+CLOSE_BEHAVIORS: List[str] = ["tray", "ask", "quit"]
+
 DEFAULT_CONFIG: Dict[str, Any] = {
     "trigger_key": "ctrl",
     "dwell_ms": DEFAULT_DWELL_MS,
@@ -103,11 +105,18 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "output_directory": "",  # Empty implies saving adjacent to source file
     "show_notifications": True,
     "enable_sounds": True,
+    "launch_on_login": False,
+    "close_behavior": "tray",  # "tray", "ask", "quit"
+    "keep_history": True,
+    "history_limit": 100,
     "watch_folder_enabled": False,
     "watch_folder_path": "",
     "safe_replace_original": False,
     "preset_profiles": {},
     "theme": "auto",  # "auto", "dark", "light"
+    "accent_color": "#6366f1",
+    "reduce_animations": False,
+    "sidebar_collapsed": False,
     "first_run_completed": False,
     "batch_concurrency": 2,
     "donut_position": None,  # Optional [x, y] screen coordinates when user-placed

@@ -1,94 +1,76 @@
-"""Results and compression statistics view.
+"""Results and recent compression history view.
 
 Displays original vs. compressed size, space saved, percentage reduction,
 target achievement status, output path, image/PDF preview thumbnails, and
-quick Open Folder / Open File actions.
+quick Open Folder / Open File / Compare / Copy actions across Dark and Light themes.
 """
 
 from pathlib import Path
 from typing import List, Optional, Set
 
-from PyQt5.QtCore import QMimeData, QUrl, Qt, pyqtSignal
+from PyQt5.QtCore import QEasingCurve, QMimeData, QPropertyAnimation, QUrl, Qt, pyqtSignal
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
     QApplication,
     QDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QScrollArea,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from smol.core.models import CompressionJob, FileType, JobStatus
+from smol.ui.theme import ThemePalette, get_theme_palette
 from smol.utils.file_ops import open_file_default, reveal_in_file_manager
 from smol.utils.formatting import format_bytes, format_duration_ms, format_reduction
 
 
-def _build_thumbnail(job: CompressionJob, size: int = 48) -> QLabel:
-    """Create a crisp preview badge/thumbnail for an image or PDF result."""
-    thumb = QLabel()
-    thumb.setFixedSize(size, size)
-    thumb.setAlignment(Qt.AlignCenter)
-
+def _apply_thumbnail_style(
+    thumb: QLabel,
+    job: CompressionJob,
+    palette: ThemePalette,
+    size: int = 46,
+) -> None:
+    """Populate and style a crisp preview badge/thumbnail using active theme tokens."""
     preview_path = job.output_path if (job.output_path and job.output_path.exists()) else job.source_path
     if job.file_type == FileType.IMAGE and preview_path.exists():
         pix = QPixmap(str(preview_path))
         if not pix.isNull():
             scaled = pix.scaled(size, size, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
             thumb.setPixmap(scaled)
-            thumb.setStyleSheet("border-radius: 8px; border: 1px solid #3c4054;")
-            return thumb
+            thumb.setText("")
+            thumb.setStyleSheet(f"border-radius: 8px; border: 1px solid {palette.border_strong};")
+            return
 
+    thumb.setPixmap(QPixmap())
     if job.file_type == FileType.PDF:
         thumb.setText("PDF")
-        thumb.setStyleSheet(
-            "background-color: #2c1e24; color: #fb7185; font-weight: 700; "
-            "font-size: 11px; border-radius: 8px; border: 1px solid #4c2732;"
-        )
-        return thumb
-
-    if job.file_type == FileType.DOCUMENT:
-        ext_label = (preview_path.suffix.lstrip(".") or "DOC").upper()[:4]
-        thumb.setText(ext_label)
-        thumb.setStyleSheet(
-            "background-color: #1c2538; color: #60a5fa; font-weight: 700; "
-            "font-size: 11px; border-radius: 8px; border: 1px solid #2b3f66;"
-        )
-        return thumb
-
-    if job.file_type == FileType.ARCHIVE:
+        fg, bg, bd = palette.error, palette.error_bg, palette.error_border
+    elif job.file_type == FileType.DOCUMENT:
+        thumb.setText((preview_path.suffix.lstrip(".") or "DOC").upper()[:4])
+        fg, bg, bd = palette.info, palette.info_bg, palette.info_border
+    elif job.file_type == FileType.ARCHIVE:
         thumb.setText("ZIP")
-        thumb.setStyleSheet(
-            "background-color: #2a2417; color: #fbbf24; font-weight: 700; "
-            "font-size: 11px; border-radius: 8px; border: 1px solid #4d3f1e;"
-        )
-        return thumb
-
-    if job.file_type == FileType.VIDEO:
+        fg, bg, bd = palette.warning, palette.warning_bg, palette.warning_border
+    elif job.file_type == FileType.VIDEO:
         thumb.setText("VID")
-        thumb.setStyleSheet(
-            "background-color: #231e36; color: #a78bfa; font-weight: 700; "
-            "font-size: 11px; border-radius: 8px; border: 1px solid #3c3163;"
-        )
-        return thumb
-
-    if job.file_type == FileType.AUDIO:
+        fg, bg, bd = palette.accent, palette.accent_soft, palette.accent_border
+    elif job.file_type == FileType.AUDIO:
         thumb.setText("AUD")
-        thumb.setStyleSheet(
-            "background-color: #182b27; color: #34d399; font-weight: 700; "
-            "font-size: 11px; border-radius: 8px; border: 1px solid #254b42;"
-        )
-        return thumb
+        fg, bg, bd = palette.success, palette.success_bg, palette.success_border
+    else:
+        thumb.setText("FILE")
+        fg, bg, bd = palette.text_muted, palette.card_alt_bg, palette.border_strong
 
-    thumb.setText("FILE")
     thumb.setStyleSheet(
-        "background-color: #1f2230; color: #94a3b8; font-weight: 700; "
-        "font-size: 11px; border-radius: 8px; border: 1px solid #323648;"
+        f"background-color: {bg}; color: {fg}; font-weight: 700; "
+        f"font-size: 11px; border-radius: 8px; border: 1px solid {bd};"
     )
-    return thumb
 
 
 class BeforeAfterDialog(QDialog):
@@ -97,33 +79,34 @@ class BeforeAfterDialog(QDialog):
     def __init__(
         self,
         job: CompressionJob,
+        palette: Optional[ThemePalette] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.job = job
+        self._palette = palette or get_theme_palette()
         self.setWindowTitle(f"SMOL Before & After — {job.source_path.name}")
         self.setMinimumSize(820, 560)
         self._build_ui()
+        self.refresh_theme(self._palette)
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(14)
 
-        # Header info
         header = QHBoxLayout()
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
         title_lbl = QLabel(self.job.source_path.name)
-        title_lbl.setStyleSheet("font-size: 15px; font-weight: 700;")
+        title_lbl.setStyleSheet("font-size: 16px; font-weight: 700;")
         saved_bytes, _, pct = format_reduction(self.job.original_size, self.job.compressed_size)
-        subtitle_lbl = QLabel(
+        self.subtitle_lbl = QLabel(
             f"{format_bytes(self.job.original_size)} → {format_bytes(self.job.compressed_size)} "
             f"({pct} reduction, {format_bytes(max(0, saved_bytes))} saved)"
         )
-        subtitle_lbl.setStyleSheet("color: #38bdf8; font-size: 13px; font-weight: 600;")
         title_col.addWidget(title_lbl)
-        title_col.addWidget(subtitle_lbl)
+        title_col.addWidget(self.subtitle_lbl)
         header.addLayout(title_col, 1)
 
         close_btn = QPushButton("Close")
@@ -131,7 +114,6 @@ class BeforeAfterDialog(QDialog):
         header.addWidget(close_btn)
         layout.addLayout(header)
 
-        # Split screen container
         split_layout = QHBoxLayout()
         split_layout.setSpacing(14)
 
@@ -139,29 +121,30 @@ class BeforeAfterDialog(QDialog):
         orig_card = QFrame()
         orig_card.setObjectName("Card")
         orig_lay = QVBoxLayout(orig_card)
-        orig_lay.setContentsMargins(12, 10, 12, 10)
+        orig_lay.setContentsMargins(14, 12, 14, 12)
         orig_lay.setSpacing(8)
 
         orig_hdr = QLabel(f"ORIGINAL ({format_bytes(self.job.original_size)})")
         orig_hdr.setObjectName("SectionHeading")
         orig_lay.addWidget(orig_hdr)
 
-        orig_lbl = QLabel()
-        orig_lbl.setAlignment(Qt.AlignCenter)
-        orig_lbl.setStyleSheet("background-color: #12141c; border-radius: 8px;")
+        self.orig_lbl = QLabel()
+        self.orig_lbl.setAlignment(Qt.AlignCenter)
         if self.job.source_path.exists():
             pix_orig = QPixmap(str(self.job.source_path))
             if not pix_orig.isNull():
-                orig_lbl.setPixmap(pix_orig.scaled(380, 420, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self.orig_lbl.setPixmap(
+                    pix_orig.scaled(380, 420, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                )
                 orig_dim = f"{pix_orig.width()} × {pix_orig.height()} px"
             else:
-                orig_lbl.setText("No Preview")
+                self.orig_lbl.setText("No Preview")
                 orig_dim = "Image"
         else:
-            orig_lbl.setText("File moved or replaced")
+            self.orig_lbl.setText("File moved or replaced")
             orig_dim = "Original"
 
-        orig_lay.addWidget(orig_lbl, 1)
+        orig_lay.addWidget(self.orig_lbl, 1)
         orig_meta = QLabel(orig_dim)
         orig_meta.setObjectName("SubtitleLabel")
         orig_meta.setAlignment(Qt.AlignCenter)
@@ -172,16 +155,14 @@ class BeforeAfterDialog(QDialog):
         comp_card = QFrame()
         comp_card.setObjectName("Card")
         comp_lay = QVBoxLayout(comp_card)
-        comp_lay.setContentsMargins(12, 10, 12, 10)
+        comp_lay.setContentsMargins(14, 12, 14, 12)
         comp_lay.setSpacing(8)
 
-        comp_hdr = QLabel(f"COMPRESSED ({format_bytes(self.job.compressed_size)}) — {pct}")
-        comp_hdr.setStyleSheet("color: #10b981; font-weight: 700; font-size: 11px;")
-        comp_lay.addWidget(comp_hdr)
+        self.comp_hdr = QLabel(f"COMPRESSED ({format_bytes(self.job.compressed_size)}) — {pct}")
+        comp_lay.addWidget(self.comp_hdr)
 
-        comp_lbl = QLabel()
-        comp_lbl.setAlignment(Qt.AlignCenter)
-        comp_lbl.setStyleSheet("background-color: #12141c; border-radius: 8px;")
+        self.comp_lbl = QLabel()
+        self.comp_lbl.setAlignment(Qt.AlignCenter)
         target_path = (
             self.job.output_path
             if (self.job.output_path and self.job.output_path.exists())
@@ -190,16 +171,18 @@ class BeforeAfterDialog(QDialog):
         if target_path and target_path.exists():
             pix_comp = QPixmap(str(target_path))
             if not pix_comp.isNull():
-                comp_lbl.setPixmap(pix_comp.scaled(380, 420, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self.comp_lbl.setPixmap(
+                    pix_comp.scaled(380, 420, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                )
                 comp_dim = f"{pix_comp.width()} × {pix_comp.height()} px"
             else:
-                comp_lbl.setText("No Preview")
+                self.comp_lbl.setText("No Preview")
                 comp_dim = "Image"
         else:
-            comp_lbl.setText("No Output File")
+            self.comp_lbl.setText("No Output File")
             comp_dim = "Compressed"
 
-        comp_lay.addWidget(comp_lbl, 1)
+        comp_lay.addWidget(self.comp_lbl, 1)
         comp_meta = QLabel(f"{comp_dim}  •  Strategy: {self.job.strategy_used or 'Optimized'}")
         comp_meta.setObjectName("SubtitleLabel")
         comp_meta.setAlignment(Qt.AlignCenter)
@@ -208,35 +191,59 @@ class BeforeAfterDialog(QDialog):
 
         layout.addLayout(split_layout, 1)
 
+    def refresh_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        self.subtitle_lbl.setStyleSheet(
+            f"color: {palette.info}; font-size: 13px; font-weight: 600;"
+        )
+        self.comp_hdr.setStyleSheet(
+            f"color: {palette.success}; font-weight: 700; font-size: 11px; letter-spacing: 0.7px;"
+        )
+        preview_box_qss = (
+            f"background-color: {palette.card_alt_bg}; "
+            f"border: 1px solid {palette.border}; border-radius: 8px; padding: 8px;"
+        )
+        self.orig_lbl.setStyleSheet(preview_box_qss)
+        self.comp_lbl.setStyleSheet(preview_box_qss)
+
 
 class _ResultRowWidget(QFrame):
     """Displays metrics, preview, status, and actions for a single job."""
 
-    def __init__(self, job: CompressionJob, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        job: CompressionJob,
+        palette: Optional[ThemePalette] = None,
+        animate_entrance: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("ResultRow")
         self.job = job
+        self._palette = palette or get_theme_palette()
+        self._undo_btn: Optional[QPushButton] = None
+        self._fade_anim: Optional[QPropertyAnimation] = None
 
         root = QHBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 10)
+        root.setContentsMargins(14, 11, 14, 11)
         root.setSpacing(12)
 
-        root.addWidget(_build_thumbnail(job))
+        self.thumb_lbl = QLabel()
+        self.thumb_lbl.setFixedSize(46, 46)
+        self.thumb_lbl.setAlignment(Qt.AlignCenter)
+        root.addWidget(self.thumb_lbl)
 
         info = QVBoxLayout()
         info.setSpacing(3)
 
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
-        name_lbl = QLabel(job.source_path.name)
-        name_lbl.setStyleSheet("font-weight: 600;")
-        title_row.addWidget(name_lbl, 1)
+        self.name_lbl = QLabel(job.source_path.name)
+        self.name_lbl.setStyleSheet("font-weight: 600; font-size: 13px;")
+        title_row.addWidget(self.name_lbl, 1)
 
-        badge_lbl = QLabel(self._badge_text(job))
-        badge_lbl.setStyleSheet(
-            f"color: {self._badge_color(job)}; font-weight: 700; font-size: 11px;"
-        )
-        title_row.addWidget(badge_lbl)
+        self.badge_lbl = QLabel(self._badge_text(job))
+        title_row.addWidget(self.badge_lbl)
         info.addLayout(title_row)
 
         if job.status in (JobStatus.SUCCESS, JobStatus.WARNING, JobStatus.SKIPPED):
@@ -266,43 +273,74 @@ class _ResultRowWidget(QFrame):
 
         root.addLayout(info, 1)
 
-        actions = QVBoxLayout()
+        actions = QHBoxLayout()
         actions.setSpacing(6)
 
-        # Split-screen before/after preview for images
         if job.file_type == FileType.IMAGE and (
             (job.output_path and job.output_path.exists()) or job.source_path.exists()
         ):
-            compare_btn = QPushButton("Compare 🔍")
+            compare_btn = QPushButton("Compare")
+            compare_btn.setCursor(Qt.PointingHandCursor)
             compare_btn.clicked.connect(self._open_comparison)
             actions.addWidget(compare_btn)
 
-        folder_btn = QPushButton("Open Folder")
+        if job.output_path is not None and job.output_path.exists():
+            open_btn = QPushButton("Open")
+            open_btn.setCursor(Qt.PointingHandCursor)
+            open_btn.clicked.connect(lambda: open_file_default(job.output_path))  # type: ignore[arg-type]
+            actions.addWidget(open_btn)
+
+        folder_btn = QPushButton("Folder")
+        folder_btn.setCursor(Qt.PointingHandCursor)
         folder_btn.clicked.connect(lambda: reveal_in_file_manager(target_for_open))
         folder_btn.setEnabled(target_for_open.exists())
         actions.addWidget(folder_btn)
 
-        if job.output_path is not None and job.output_path.exists():
-            open_btn = QPushButton("Open")
-            open_btn.clicked.connect(lambda: open_file_default(job.output_path))  # type: ignore[arg-type]
-            actions.addWidget(open_btn)
-
         if target_for_open.exists():
-            copy_btn = QPushButton("Copy 📋")
+            copy_btn = QPushButton("Copy")
+            copy_btn.setCursor(Qt.PointingHandCursor)
             copy_btn.clicked.connect(lambda: self._copy_file(target_for_open, copy_btn))
             actions.addWidget(copy_btn)
 
         if job.metadata.get("replaced_original"):
-            undo_btn = QPushButton("Undo Replace ↩")
-            undo_btn.setStyleSheet("color: #fbbf24;")
+            undo_btn = QPushButton("Undo Replace")
+            undo_btn.setCursor(Qt.PointingHandCursor)
             undo_btn.clicked.connect(lambda: self._undo_replace(undo_btn))
+            self._undo_btn = undo_btn
             actions.addWidget(undo_btn)
 
-        actions.addStretch()
         root.addLayout(actions)
+        self.refresh_theme(self._palette)
+
+        if animate_entrance:
+            effect = QGraphicsOpacityEffect(self)
+            effect.setOpacity(0.0)
+            self.setGraphicsEffect(effect)
+            anim = QPropertyAnimation(effect, b"opacity", self)
+            anim.setDuration(180)
+            anim.setStartValue(0.0)
+            anim.setEndValue(1.0)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+            anim.finished.connect(lambda: effect.setEnabled(False))
+            self._fade_anim = anim
+            anim.start()
+
+    def refresh_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        _apply_thumbnail_style(self.thumb_lbl, self.job, palette, size=46)
+        fg, bg, bd = self._badge_tokens(self.job, palette)
+        self.badge_lbl.setStyleSheet(
+            f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+            "border-radius: 6px; padding: 2px 7px; font-weight: 700; font-size: 10px;"
+        )
+        if self._undo_btn is not None:
+            self._undo_btn.setStyleSheet(
+                f"QPushButton {{ color: {palette.warning}; background-color: {palette.warning_bg}; "
+                f"border: 1px solid {palette.warning_border}; border-radius: 7px; padding: 5px 10px; font-weight: 600; }}"
+            )
 
     def _open_comparison(self) -> None:
-        dlg = BeforeAfterDialog(self.job, parent=self)
+        dlg = BeforeAfterDialog(self.job, palette=self._palette, parent=self)
         dlg.exec_()
 
     def _copy_file(self, target_path: Path, button: QPushButton) -> None:
@@ -312,13 +350,13 @@ class _ResultRowWidget(QFrame):
             mime.setUrls([QUrl.fromLocalFile(str(target_path))])
             mime.setText(str(target_path))
             app.clipboard().setMimeData(mime)
-            button.setText("Copied! ✓")
+            button.setText("Copied!")
 
     def _undo_replace(self, button: QPushButton) -> None:
         from smol.utils.trash import GLOBAL_TRASH_UNDO_MANAGER
         restored = GLOBAL_TRASH_UNDO_MANAGER.undo_last()
         if restored:
-            button.setText("Restored ✓")
+            button.setText("Restored")
             button.setEnabled(False)
 
     @staticmethod
@@ -328,22 +366,22 @@ class _ResultRowWidget(QFrame):
         if job.status == JobStatus.WARNING:
             return "ABOVE TARGET"
         if job.status == JobStatus.SKIPPED:
-            return "SKIPPED (ALREADY SMALL)" if job.skipped_already_smaller else "KEPT ORIGINAL"
+            return "ALREADY SMALL" if job.skipped_already_smaller else "KEPT ORIGINAL"
         if job.status == JobStatus.CANCELLED:
             return "CANCELLED"
         return "ERROR"
 
     @staticmethod
-    def _badge_color(job: CompressionJob) -> str:
+    def _badge_tokens(job: CompressionJob, p: ThemePalette) -> tuple:
         if job.status == JobStatus.SUCCESS:
-            return "#10b981"
+            return (p.success, p.success_bg, p.success_border)
         if job.status == JobStatus.WARNING:
-            return "#f59e0b"
+            return (p.warning, p.warning_bg, p.warning_border)
         if job.status == JobStatus.SKIPPED:
-            return "#38bdf8"
+            return (p.info, p.info_bg, p.info_border)
         if job.status == JobStatus.CANCELLED:
-            return "#94a3b8"
-        return "#ef4444"
+            return (p.text_muted, p.card_alt_bg, p.border)
+        return (p.error, p.error_bg, p.error_border)
 
 
 class ResultsView(QWidget):
@@ -355,54 +393,112 @@ class ResultsView(QWidget):
         super().__init__(parent)
         self._jobs: List[CompressionJob] = []
         self._rows: List[_ResultRowWidget] = []
+        self._palette: ThemePalette = get_theme_palette()
+        self._keep_history: bool = True
+        self._history_limit: int = 100
+        self._reduce_animations: bool = False
         self._build_ui()
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(8)
+        root.setSpacing(10)
 
         header = QHBoxLayout()
-        self.summary_label = QLabel("No compressed files yet")
+        header.setSpacing(10)
+        self.title_label = QLabel("Recent compressions")
+        self.title_label.setObjectName("CardTitle")
+        header.addWidget(self.title_label)
+
+        self.summary_label = QLabel("")
         self.summary_label.setObjectName("SubtitleLabel")
         header.addWidget(self.summary_label, 1)
 
-        self.open_all_btn = QPushButton("Open Output Folder")
+        self.open_all_btn = QPushButton("Open Folder")
+        self.open_all_btn.setObjectName("GhostButton")
+        self.open_all_btn.setCursor(Qt.PointingHandCursor)
         self.open_all_btn.setEnabled(False)
+        self.open_all_btn.setVisible(False)
         self.open_all_btn.clicked.connect(self._open_output_folders)
         header.addWidget(self.open_all_btn)
 
         self.clear_btn = QPushButton("Clear")
         self.clear_btn.setObjectName("GhostButton")
+        self.clear_btn.setCursor(Qt.PointingHandCursor)
         self.clear_btn.setEnabled(False)
         self.clear_btn.clicked.connect(self.clear)
         header.addWidget(self.clear_btn)
         root.addLayout(header)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
+        self.body_stack = QStackedWidget()
+
+        self.empty_label = QLabel("Your compressed files will show up here.")
+        self.empty_label.setObjectName("SubtitleLabel")
+        self.empty_label.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.empty_label.setContentsMargins(2, 4, 2, 4)
+        self.body_stack.addWidget(self.empty_label)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
         self._container = QWidget()
         self._list_layout = QVBoxLayout(self._container)
-        self._list_layout.setContentsMargins(0, 0, 0, 0)
+        self._list_layout.setContentsMargins(0, 0, 2, 0)
         self._list_layout.setSpacing(8)
         self._list_layout.addStretch()
-        scroll.setWidget(self._container)
-        root.addWidget(scroll, 1)
+        self.scroll.setWidget(self._container)
+        self.body_stack.addWidget(self.scroll)
+        self.body_stack.setCurrentWidget(self.empty_label)
+
+        root.addWidget(self.body_stack, 1)
+
+    def set_reduce_animations(self, reduced: bool) -> None:
+        self._reduce_animations = bool(reduced)
+
+    def set_history_policy(self, keep_history: bool, limit: int = 100) -> None:
+        self._keep_history = bool(keep_history)
+        self._history_limit = max(10, min(500, int(limit)))
+        if not self._keep_history and self._jobs:
+            self.clear()
+        else:
+            self._trim_to_limit()
+
+    def refresh_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        for row in self._rows:
+            row.refresh_theme(palette)
+
+    @property
+    def item_count(self) -> int:
+        return len(self._jobs)
+
+    def _trim_to_limit(self) -> None:
+        while len(self._jobs) > self._history_limit:
+            self._jobs.pop()
+            row = self._rows.pop()
+            self._list_layout.removeWidget(row)
+            row.deleteLater()
+        self._refresh_summary()
 
     def add_results(self, jobs: List[CompressionJob]) -> None:
-        """Prepend newest compression results to the results list."""
+        """Prepend newest compression results to the recent compressions list."""
+        if not self._keep_history:
+            return
+        animate = (not self._reduce_animations) and self.isVisible()
         for job in reversed(jobs):
             self._jobs.insert(0, job)
-            row = _ResultRowWidget(job)
+            row = _ResultRowWidget(job, palette=self._palette, animate_entrance=animate)
             self._rows.insert(0, row)
             self._list_layout.insertWidget(0, row)
-        self._refresh_summary()
+        self._trim_to_limit()
 
     def _refresh_summary(self) -> None:
         if not self._jobs:
-            self.summary_label.setText("No compressed files yet")
+            self.summary_label.setText("")
             self.open_all_btn.setEnabled(False)
+            self.open_all_btn.setVisible(False)
             self.clear_btn.setEnabled(False)
+            self.body_stack.setCurrentWidget(self.empty_label)
             return
 
         total_orig = sum(
@@ -419,10 +515,12 @@ class ResultsView(QWidget):
 
         self.summary_label.setText(
             f"{len(self._jobs)} item{'s' if len(self._jobs) != 1 else ''}  •  "
-            f"Total saved: {format_bytes(saved)} ({badge})"
+            f"Saved {format_bytes(saved)} ({badge})"
         )
+        self.open_all_btn.setVisible(outputs_exist)
         self.open_all_btn.setEnabled(outputs_exist)
         self.clear_btn.setEnabled(True)
+        self.body_stack.setCurrentWidget(self.scroll)
 
     def _open_output_folders(self) -> None:
         opened_dirs: Set[Path] = set()

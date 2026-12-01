@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build script for packaging SMOL on Linux (x86_64):
 #   1. PyInstaller standalone bundle (dist/smol/)
-#   2. User-local installer tarball (dist/smol-3.5.0-linux-x86_64.tar.gz)
-#   3. Debian/Ubuntu/Linux Mint .deb package (dist/smol_3.5.0_amd64.deb) if dpkg-deb is available
+#   2. User-local installer tarball (dist/smol-4.0.0-linux-x86_64.tar.gz)
+#   3. Debian/Ubuntu/Linux Mint .deb package (dist/smol_4.0.0_amd64.deb) if dpkg-deb is available
 
 set -euo pipefail
 

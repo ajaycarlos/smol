@@ -72,6 +72,7 @@ from smol.config.store import format_trigger_key_label, normalize_trigger_key
 from smol.core.models import CompressionMode, DropTargetOverride
 from smol.ui.donut_overlay import DonutOverlay, DonutState, RadialSegment
 from smol.ui.main_window import BrandDonutMark, BrandWordmarkLabel
+from smol.ui.theme import ThemePalette, get_theme_palette
 from smol.utils.file_ops import format_size_suffix
 from smol.utils.formatting import format_bytes, format_reduction
 from smol.utils.resources import load_brand_fonts
@@ -340,6 +341,7 @@ class DraggableSampleFile(QFrame):
         accent_hex: str = "#38bdf8",
         kind: str = "image",
         stage_widget: Optional[QWidget] = None,
+        palette: Optional[ThemePalette] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
@@ -350,6 +352,7 @@ class DraggableSampleFile(QFrame):
         self.accent_hex = accent_hex
         self.kind = kind
         self._stage_widget = stage_widget
+        self._palette: ThemePalette = palette or get_theme_palette()
         self._press_local_pos: Optional[QPointF] = None
         self._is_dragging = False
         self._is_highlighted = False
@@ -391,18 +394,27 @@ class DraggableSampleFile(QFrame):
 
         self.name_lbl = QLabel(self.filename)
         self.name_lbl.setAlignment(Qt.AlignCenter)
-        self.name_lbl.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 700; color: #f1f5f9; background: transparent; border: none; padding: 0px; }"
-        )
         layout.addWidget(self.name_lbl)
 
         self.size_lbl = QLabel(self.filesize_str)
         self.size_lbl.setAlignment(Qt.AlignCenter)
-        self.size_lbl.setStyleSheet(
-            "QLabel { font-size: 10px; font-weight: 600; color: #64748b; background: transparent; border: none; padding: 0px; }"
-        )
         layout.addWidget(self.size_lbl)
+        self._apply_label_colors()
         self._apply_card_style(highlighted=False)
+
+    def _apply_label_colors(self) -> None:
+        p = self._palette
+        self.name_lbl.setStyleSheet(
+            f"QLabel {{ font-size: 12px; font-weight: 700; color: {p.text_primary}; background: transparent; border: none; padding: 0px; }}"
+        )
+        self.size_lbl.setStyleSheet(
+            f"QLabel {{ font-size: 10px; font-weight: 600; color: {p.text_muted}; background: transparent; border: none; padding: 0px; }}"
+        )
+
+    def refresh_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        self._apply_label_colors()
+        self._apply_card_style(highlighted=self._is_highlighted)
 
     def _on_hover_anim_value(self, value: Any) -> None:
         self._hover_progress = max(0.0, min(1.0, float(value)))
@@ -412,11 +424,12 @@ class DraggableSampleFile(QFrame):
 
     def _apply_card_style(self, highlighted: bool = False) -> None:
         self._is_highlighted = highlighted
+        pal = self._palette
         if highlighted:
             self.setStyleSheet(
                 "QFrame#SampleFileCard {"
-                "  background-color: #202436;"
-                "  border: 1px solid #353c59;"
+                f"  background-color: {pal.hover_bg};"
+                f"  border: 1px solid {pal.accent_border};"
                 "  border-radius: 12px;"
                 "}"
             )
@@ -432,12 +445,14 @@ class DraggableSampleFile(QFrame):
                 "}"
             )
         else:
-            bg_a = int(round(215 * p))
-            bd_a = int(round(190 * p))
+            bg_c = QColor(pal.hover_bg)
+            bd_c = QColor(pal.border_strong)
+            bg_a = int(round(220 * p))
+            bd_a = int(round(200 * p))
             self.setStyleSheet(
                 "QFrame#SampleFileCard {"
-                f"  background-color: rgba(28, 32, 48, {bg_a});"
-                f"  border: 1px solid rgba(56, 70, 108, {bd_a});"
+                f"  background-color: rgba({bg_c.red()}, {bg_c.green()}, {bg_c.blue()}, {bg_a});"
+                f"  border: 1px solid rgba({bd_c.red()}, {bd_c.green()}, {bd_c.blue()}, {bd_a});"
                 "  border-radius: 12px;"
                 "}"
             )
@@ -640,20 +655,15 @@ class CompressedOutputChip(QFrame):
         output_name: str,
         stats_text: str = "",
         skipped: bool = False,
+        palette: Optional[ThemePalette] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.badge_text = badge_text
         self.output_name = output_name
         self.stats_text = stats_text
+        self._palette: ThemePalette = palette or get_theme_palette()
         self.setObjectName("CompressedOutputChip")
-        self.setStyleSheet(
-            "QFrame#CompressedOutputChip {"
-            "  background-color: #1d2132;"
-            "  border: 1px solid #2b324a;"
-            "  border-radius: 8px;"
-            "}"
-        )
         lay = QHBoxLayout(self)
         lay.setContentsMargins(8, 5, 10, 5)
         lay.setSpacing(7)
@@ -673,10 +683,8 @@ class CompressedOutputChip(QFrame):
         lay.addWidget(self.badge_label)
 
         self.name_label = QLabel(output_name)
-        self.name_label.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 700; color: #f8fafc; background: transparent; border: none; }"
-        )
         lay.addWidget(self.name_label)
+        self.refresh_theme(self._palette)
 
         # Smooth fade-in entrance on addition
         self._fade_effect = QGraphicsOpacityEffect(self)
@@ -690,6 +698,19 @@ class CompressedOutputChip(QFrame):
         self._fade_anim.finished.connect(self._on_fade_finished)
         self._fade_anim.start()
 
+    def refresh_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        self.setStyleSheet(
+            "QFrame#CompressedOutputChip {"
+            f"  background-color: {palette.card_alt_bg};"
+            f"  border: 1px solid {palette.border_strong};"
+            "  border-radius: 8px;"
+            "}"
+        )
+        self.name_label.setStyleSheet(
+            f"QLabel {{ font-size: 12px; font-weight: 700; color: {palette.text_primary}; background: transparent; border: none; }}"
+        )
+
     def _on_fade_finished(self) -> None:
         self._fade_effect.setEnabled(False)
 
@@ -702,11 +723,13 @@ class InteractiveDonutArena(QFrame):
     def __init__(
         self,
         trigger_key: str = "ctrl",
+        palette: Optional[ThemePalette] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.trigger_key = normalize_trigger_key(trigger_key)
         self.trigger_label = format_trigger_key_label(self.trigger_key)
+        self._palette: ThemePalette = palette or get_theme_palette()
         self.setObjectName("InteractiveDonutArena")
         self.setAcceptDrops(True)
 
@@ -738,16 +761,19 @@ class InteractiveDonutArena(QFrame):
         self._build_ui()
 
     def _apply_arena_border(self, flash_alpha: float = 0.0) -> None:
+        p = self._palette
+        base_bd = QColor(p.border_strong)
+        succ = QColor(p.success)
         if flash_alpha <= 0.01:
-            border_color = "#252a3d"
+            border_color = p.border
         else:
-            r = int(round(37 + (16 - 37) * flash_alpha))
-            g = int(round(42 + (185 - 42) * flash_alpha))
-            b = int(round(61 + (129 - 61) * flash_alpha))
+            r = int(round(base_bd.red() + (succ.red() - base_bd.red()) * flash_alpha))
+            g = int(round(base_bd.green() + (succ.green() - base_bd.green()) * flash_alpha))
+            b = int(round(base_bd.blue() + (succ.blue() - base_bd.blue()) * flash_alpha))
             border_color = f"rgb({r}, {g}, {b})"
         self.setStyleSheet(
             "QFrame#InteractiveDonutArena {"
-            "  background-color: #141723;"
+            f"  background-color: {p.card_bg};"
             f"  border: 1px solid {border_color};"
             "  border-radius: 14px;"
             "}"
@@ -762,19 +788,20 @@ class InteractiveDonutArena(QFrame):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        p = self._palette
         # Clean minimal top sandbox title bar (folder icon + 'Try SMOL here')
-        title_bar = QFrame()
-        title_bar.setObjectName("SandboxTitleBar")
-        title_bar.setFixedHeight(40)
-        title_bar.setStyleSheet(
+        self.title_bar = QFrame()
+        self.title_bar.setObjectName("SandboxTitleBar")
+        self.title_bar.setFixedHeight(40)
+        self.title_bar.setStyleSheet(
             "QFrame#SandboxTitleBar {"
-            "  background-color: #181b29;"
-            "  border-bottom: 1px solid #22273a;"
+            f"  background-color: {p.card_alt_bg};"
+            f"  border-bottom: 1px solid {p.border};"
             "  border-top-left-radius: 14px;"
             "  border-top-right-radius: 14px;"
             "}"
         )
-        tb_lay = QHBoxLayout(title_bar)
+        tb_lay = QHBoxLayout(self.title_bar)
         tb_lay.setContentsMargins(16, 0, 16, 0)
         tb_lay.setSpacing(9)
 
@@ -787,12 +814,12 @@ class InteractiveDonutArena(QFrame):
 
         self.stage_title_lbl = QLabel("Try SMOL here")
         self.stage_title_lbl.setStyleSheet(
-            "QLabel { font-size: 13px; font-weight: 700; color: #e2e8f0; background: transparent; border: none; }"
+            f"QLabel {{ font-size: 13px; font-weight: 700; color: {p.text_primary}; background: transparent; border: none; }}"
         )
         tb_lay.addWidget(self.stage_title_lbl)
         tb_lay.addStretch(1)
 
-        root.addWidget(title_bar)
+        root.addWidget(self.title_bar)
 
         # Sandbox interactive stage
         self.sandbox_stage = QWidget(self)
@@ -817,6 +844,7 @@ class InteractiveDonutArena(QFrame):
                 accent_hex=preset["accent"],
                 kind=preset["kind"],
                 stage_widget=self.sandbox_stage,
+                palette=p,
                 parent=self.sandbox_stage,
             )
             tile.drag_started.connect(self._on_tile_drag_started)
@@ -834,13 +862,13 @@ class InteractiveDonutArena(QFrame):
         # Clean horizontal divider
         divider = QFrame()
         divider.setFixedHeight(1)
-        divider.setStyleSheet("QFrame { background-color: #202538; border: none; }")
+        divider.setStyleSheet(f"QFrame {{ background-color: {p.border}; border: none; }}")
         stage_layout.addWidget(divider)
 
         # Output / results area below
         results_header = QLabel("COMPRESSED FILES")
         results_header.setStyleSheet(
-            "QLabel { font-size: 11px; font-weight: 700; color: #64748b; letter-spacing: 0.9px; background: transparent; border: none; }"
+            f"QLabel {{ font-size: 11px; font-weight: 700; color: {p.text_muted}; letter-spacing: 0.9px; background: transparent; border: none; }}"
         )
         stage_layout.addWidget(results_header)
 
@@ -851,7 +879,7 @@ class InteractiveDonutArena(QFrame):
         self.empty_output_lbl = QLabel("Your compressed files show up here")
         self.empty_output_lbl.setAlignment(Qt.AlignLeft | Qt.AlignTop)
         self.empty_output_lbl.setStyleSheet(
-            "QLabel { font-size: 13px; color: #64748b; background: transparent; border: none; padding-top: 2px; }"
+            f"QLabel {{ font-size: 13px; color: {p.text_muted}; background: transparent; border: none; padding-top: 2px; }}"
         )
         self.output_stack.addWidget(self.empty_output_lbl)
 
@@ -878,8 +906,8 @@ class InteractiveDonutArena(QFrame):
         self.hint_pill = QLabel("Tip")
         self.hint_pill.setStyleSheet(
             "QLabel {"
-            "  background-color: #4f46e5;"
-            "  color: #ffffff;"
+            f"  background-color: {p.accent};"
+            f"  color: {p.text_on_accent};"
             "  font-size: 11px;"
             "  font-weight: 800;"
             "  border-radius: 5px;"
@@ -891,7 +919,7 @@ class InteractiveDonutArena(QFrame):
 
         self.hint_status = QLabel(f"Hold {self.trigger_label} + drag a file across the drop zone")
         self.hint_status.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 500; color: #94a3b8; background: transparent; border: none; }"
+            f"QLabel {{ font-size: 12px; font-weight: 500; color: {p.text_muted}; background: transparent; border: none; }}"
         )
         hint_row.addWidget(self.hint_status, 1)
         stage_layout.addLayout(hint_row)
@@ -926,11 +954,12 @@ class InteractiveDonutArena(QFrame):
         self.sample_file = self.sample_tiles[format_key]
 
     def _reset_hint_idle(self) -> None:
+        p = self._palette
         self.hint_pill.setText("Tip")
         self.hint_pill.setStyleSheet(
             "QLabel {"
-            "  background-color: #4f46e5;"
-            "  color: #ffffff;"
+            f"  background-color: {p.accent};"
+            f"  color: {p.text_on_accent};"
             "  font-size: 11px;"
             "  font-weight: 800;"
             "  border-radius: 5px;"
@@ -940,25 +969,26 @@ class InteractiveDonutArena(QFrame):
         )
         self.hint_status.setText(f"Hold {self.trigger_label} + drag a file across the drop zone")
         self.hint_status.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 500; color: #94a3b8; background: transparent; border: none; }"
+            f"QLabel {{ font-size: 12px; font-weight: 500; color: {p.text_muted}; background: transparent; border: none; }}"
         )
 
     def _set_hint_cancelled(self) -> None:
+        p = self._palette
         self.hint_pill.setText("Cancelled")
         self.hint_pill.setStyleSheet(
             "QLabel {"
-            "  background-color: #4c1d2c;"
-            "  color: #fda4af;"
+            f"  background-color: {p.error_bg};"
+            f"  color: {p.error};"
             "  font-size: 11px;"
             "  font-weight: 800;"
             "  border-radius: 5px;"
             "  padding: 2px 8px;"
-            "  border: none;"
+            f"  border: 1px solid {p.error_border};"
             "}"
         )
         self.hint_status.setText("Release on a target size to compress")
         self.hint_status.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 500; color: #cbd5e1; background: transparent; border: none; }"
+            f"QLabel {{ font-size: 12px; font-weight: 500; color: {p.text_secondary}; background: transparent; border: none; }}"
         )
         self._hint_reset_timer.start(1500)
 
@@ -1180,26 +1210,28 @@ class InteractiveDonutArena(QFrame):
             output_name=str(result["output_name"]),
             stats_text=str(result["stats_text"]),
             skipped=bool(result["skipped"]),
+            palette=self._palette,
             parent=self.output_list_widget,
         )
         self.output_flow.addWidget(chip)
         self.output_stack.setCurrentWidget(self.output_scroll)
 
+        p = self._palette
         self.hint_pill.setText("Done ✓")
         self.hint_pill.setStyleSheet(
             "QLabel {"
-            "  background-color: #065f46;"
-            "  color: #ecfdf5;"
+            f"  background-color: {p.success_bg};"
+            f"  color: {p.success};"
             "  font-size: 11px;"
             "  font-weight: 800;"
             "  border-radius: 5px;"
             "  padding: 2px 8px;"
-            "  border: none;"
+            f"  border: 1px solid {p.success_border};"
             "}"
         )
         self.hint_status.setText("Compressed! Drag another sample file or click Continue.")
         self.hint_status.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 600; color: #34d399; background: transparent; border: none; }"
+            f"QLabel {{ font-size: 12px; font-weight: 600; color: {p.success}; background: transparent; border: none; }}"
         )
         self._stage_flash_anim.stop()
         self._stage_flash_anim.start()
@@ -1299,6 +1331,11 @@ class OnboardingView(QDialog):
     def __init__(self, config: Dict[str, Any], parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._config = deepcopy(config)
+        self._palette: ThemePalette = get_theme_palette(
+            str(self._config.get("theme", "auto")),
+            accent_color=self._config.get("accent_color"),
+        )
+        self._reduce_animations: bool = bool(self._config.get("reduce_animations", False))
         self._onboarding_completed = False
         self._ambient_angle = 42.0
         self._transition_anim: Optional[QPropertyAnimation] = None
@@ -1336,7 +1373,7 @@ class OnboardingView(QDialog):
             self.final_donut.set_gradient_angle(self._ambient_angle)
 
     def _sync_ambient_timer(self) -> None:
-        if self.isVisible() and self.stack.currentIndex() in (0, 2):
+        if not self._reduce_animations and self.isVisible() and self.stack.currentIndex() in (0, 2):
             if not self._ambient_timer.isActive():
                 self._ambient_timer.start()
         else:
@@ -1359,7 +1396,7 @@ class OnboardingView(QDialog):
         self._sync_ambient_timer()
 
         target_page = self.stack.widget(index)
-        if target_page is None:
+        if target_page is None or self._reduce_animations:
             return
 
         # Keep Stage 1 free of persistent graphics effects so embedded DonutOverlay paints cleanly.
@@ -1438,13 +1475,14 @@ class OnboardingView(QDialog):
         super().closeEvent(event)
 
     def _apply_dialog_styling(self) -> None:
+        p = self._palette
         self.setStyleSheet(
             "QDialog#OnboardingView {"
-            "  background-color: #0b0f19;"
+            f"  background-color: {p.window_bg};"
             "}"
             "QDialog#OnboardingView QWidget {"
             "  font-family: 'Cantarell', 'Segoe UI', -apple-system, sans-serif;"
-            "  color: #f8fafc;"
+            f"  color: {p.text_primary};"
             "}"
         )
 
@@ -1469,9 +1507,10 @@ class OnboardingView(QDialog):
         root_layout.addWidget(self.stack, 1)
 
     def _build_entry_page(self) -> QWidget:
+        p = self._palette
         page = QWidget()
         page.setObjectName("EntryPage")
-        page.setStyleSheet("QWidget#EntryPage { background-color: #0b0f19; }")
+        page.setStyleSheet(f"QWidget#EntryPage {{ background-color: {p.window_bg}; }}")
         layout = QVBoxLayout(page)
         layout.setContentsMargins(52, 48, 52, 44)
         layout.setSpacing(18)
@@ -1480,6 +1519,7 @@ class OnboardingView(QDialog):
         logo_box = QHBoxLayout()
         logo_box.addStretch(1)
         self.entry_donut = BrandDonutMark(size=78)
+        self.entry_donut.refresh_theme(p)
         logo_box.addWidget(self.entry_donut)
         logo_box.addStretch(1)
         layout.addLayout(logo_box)
@@ -1487,6 +1527,7 @@ class OnboardingView(QDialog):
         title_box = QHBoxLayout()
         title_box.addStretch(1)
         self.entry_wordmark = BrandWordmarkLabel(align_center=True)
+        self.entry_wordmark.refresh_theme(p)
         self.entry_wordmark.setFixedHeight(34)
         self.entry_wordmark.setFixedWidth(130)
         title_box.addWidget(self.entry_wordmark)
@@ -1496,7 +1537,7 @@ class OnboardingView(QDialog):
         tagline = QLabel("Hold. Drag. Drop. SMOL.")
         tagline.setAlignment(Qt.AlignCenter)
         tagline.setStyleSheet(
-            "QLabel { font-size: 20px; font-weight: 800; color: #f8fafc; background: transparent; border: none; }"
+            f"QLabel {{ font-size: 20px; font-weight: 800; color: {p.text_primary}; background: transparent; border: none; }}"
         )
         layout.addWidget(tagline)
 
@@ -1507,7 +1548,7 @@ class OnboardingView(QDialog):
         )
         value_desc.setAlignment(Qt.AlignCenter)
         value_desc.setStyleSheet(
-            "QLabel { font-size: 13px; color: #cbd5e1; line-height: 1.5; background: transparent; border: none; }"
+            f"QLabel {{ font-size: 13px; color: {p.text_secondary}; line-height: 1.5; background: transparent; border: none; }}"
         )
         value_desc.setWordWrap(True)
         layout.addWidget(value_desc)
@@ -1518,16 +1559,16 @@ class OnboardingView(QDialog):
         pill_row.setSpacing(12)
         pill_row.addStretch(1)
         for dot_color, title_txt in (
-            ("#10b981", "100% Offline & Private"),
-            ("#38bdf8", "Radial Size Donut"),
-            ("#818cf8", "Saved Beside Original"),
+            (p.success, "100% Offline & Private"),
+            (p.info, "Radial Size Donut"),
+            (p.accent, "Saved Beside Original"),
         ):
             pill = QFrame()
             pill.setObjectName("FeaturePill")
             pill.setStyleSheet(
                 "QFrame#FeaturePill {"
-                "  background-color: #141a29;"
-                "  border: 1px solid #26314a;"
+                f"  background-color: {p.card_bg};"
+                f"  border: 1px solid {p.border};"
                 "  border-radius: 9px;"
                 "}"
             )
@@ -1544,7 +1585,7 @@ class OnboardingView(QDialog):
 
             t_lbl = QLabel(title_txt)
             t_lbl.setStyleSheet(
-                "QLabel { font-size: 12px; font-weight: 700; color: #f1f5f9; background: transparent; border: none; padding: 0px; }"
+                f"QLabel {{ font-size: 12px; font-weight: 700; color: {p.text_primary}; background: transparent; border: none; padding: 0px; }}"
             )
             p_lay.addWidget(t_lbl)
             pill_row.addWidget(pill)
@@ -1585,15 +1626,16 @@ class OnboardingView(QDialog):
         self._transition_to_page(1)
 
     def _build_tutorial_page(self) -> QWidget:
+        p = self._palette
         page = QWidget()
         page.setObjectName("TutorialPage")
-        page.setStyleSheet("QWidget#TutorialPage { background-color: #0b0f19; }")
+        page.setStyleSheet(f"QWidget#TutorialPage {{ background-color: {p.window_bg}; }}")
         layout = QVBoxLayout(page)
         layout.setContentsMargins(32, 26, 32, 22)
         layout.setSpacing(16)
 
         trigger_key = str(self._config.get("trigger_key", "ctrl"))
-        self.arena = InteractiveDonutArena(trigger_key=trigger_key, parent=self)
+        self.arena = InteractiveDonutArena(trigger_key=trigger_key, palette=p, parent=self)
         self.arena.compression_completed.connect(self._on_tutorial_compressed)
         layout.addWidget(self.arena, 1)
 
@@ -1605,15 +1647,15 @@ class OnboardingView(QDialog):
         self.back_to_entry_btn.setCursor(Qt.PointingHandCursor)
         self.back_to_entry_btn.setStyleSheet(
             "QPushButton {"
-            "  background-color: #141a29;"
-            "  color: #cbd5e1;"
-            "  border: 1px solid #26314a;"
+            f"  background-color: {p.card_bg};"
+            f"  color: {p.text_secondary};"
+            f"  border: 1px solid {p.border_strong};"
             "  border-radius: 7px;"
             "  font-weight: 700;"
             "  font-size: 13px;"
             "  padding: 8px 18px;"
             "}"
-            "QPushButton:hover { background-color: #1b2238; color: #ffffff; border-color: #38bdf8; }"
+            f"QPushButton:hover {{ background-color: {p.hover_bg}; color: {p.text_primary}; border-color: {p.accent}; }}"
         )
         self.back_to_entry_btn.clicked.connect(self._go_back_to_entry)
         footer.addWidget(self.back_to_entry_btn)
@@ -1653,9 +1695,10 @@ class OnboardingView(QDialog):
         self._transition_to_page(2)
 
     def _build_final_page(self) -> QWidget:
+        p = self._palette
         page = QWidget()
         page.setObjectName("FinalPage")
-        page.setStyleSheet("QWidget#FinalPage { background-color: #0b0f19; }")
+        page.setStyleSheet(f"QWidget#FinalPage {{ background-color: {p.window_bg}; }}")
         layout = QVBoxLayout(page)
         layout.setContentsMargins(52, 48, 52, 44)
         layout.setSpacing(20)
@@ -1664,6 +1707,7 @@ class OnboardingView(QDialog):
         badge_row = QHBoxLayout()
         badge_row.addStretch(1)
         self.final_donut = BrandDonutMark(size=72)
+        self.final_donut.refresh_theme(p)
         badge_row.addWidget(self.final_donut)
         badge_row.addStretch(1)
         layout.addLayout(badge_row)
@@ -1671,7 +1715,7 @@ class OnboardingView(QDialog):
         all_set_title = QLabel("You're all set!")
         all_set_title.setAlignment(Qt.AlignCenter)
         all_set_title.setStyleSheet(
-            "QLabel { font-size: 22px; font-weight: 800; color: #f8fafc; background: transparent; border: none; }"
+            f"QLabel {{ font-size: 22px; font-weight: 800; color: {p.text_primary}; background: transparent; border: none; }}"
         )
         layout.addWidget(all_set_title)
 
@@ -1681,8 +1725,8 @@ class OnboardingView(QDialog):
         recap_card.setMinimumWidth(480)
         recap_card.setStyleSheet(
             "QFrame#RecapCard {"
-            "  background-color: #121726;"
-            "  border: 1px solid #26314a;"
+            f"  background-color: {p.card_bg};"
+            f"  border: 1px solid {p.border};"
             "  border-radius: 12px;"
             "}"
         )
@@ -1702,8 +1746,8 @@ class OnboardingView(QDialog):
             n_lbl.setFixedSize(24, 24)
             n_lbl.setStyleSheet(
                 "QLabel {"
-                "  background-color: #6366f1;"
-                "  color: #ffffff;"
+                f"  background-color: {p.accent};"
+                f"  color: {p.text_on_accent};"
                 "  font-weight: 900;"
                 "  font-size: 12px;"
                 "  border-radius: 12px;"
@@ -1716,7 +1760,7 @@ class OnboardingView(QDialog):
 
             t_lbl = QLabel(text)
             t_lbl.setStyleSheet(
-                "QLabel { font-size: 13px; color: #f1f5f9; background: transparent; border: none; padding: 0px; }"
+                f"QLabel {{ font-size: 13px; color: {p.text_primary}; background: transparent; border: none; padding: 0px; }}"
             )
             row.addWidget(t_lbl, 1)
             rc_layout.addLayout(row)

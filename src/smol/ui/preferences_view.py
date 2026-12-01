@@ -40,6 +40,7 @@ from smol.config.store import (
     normalize_trigger_key,
 )
 from smol.ui.donut_overlay import DonutOverlay, DonutState
+from smol.ui.theme import ThemePalette, get_theme_palette
 from smol.utils.binary_resolver import get_ffmpeg_info, get_ghostscript_info
 
 
@@ -288,6 +289,7 @@ class DonutPreviewCanvas(QWidget):
         self._size_scale = float(size_scale)
         self._placement = placement if placement in ("center", "edge", "corner") else "center"
         self._wing_kind = wing_kind if wing_kind in ("size", "actions") else "size"
+        self._palette: ThemePalette = get_theme_palette()
         self._renderer = DonutOverlay(size_scale=self._size_scale)
         if custom_target:
             self._renderer.set_custom_target(
@@ -404,6 +406,10 @@ class DonutPreviewCanvas(QWidget):
             r._status_subtitle = "Drop file"
         return cx_w, cy_w, zoom
 
+    def refresh_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        self.update()
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing, True)
@@ -412,14 +418,17 @@ class DonutPreviewCanvas(QWidget):
         w = float(self.width())
         h = float(self.height())
         box = QRectF(1.0, 1.0, max(10.0, w - 2.0), max(10.0, h - 2.0))
+        p = self._palette
 
-        # Desktop-like preview surface
-        painter.setPen(QPen(QColor(56, 62, 86, 180), 1.0))
-        painter.setBrush(QColor(16, 18, 26))
-        painter.drawRoundedRect(box, 10.0, 10.0)
+        # Desktop-like preview surface (explicitly themed border & dot grid)
+        painter.setPen(QPen(QColor(p.preview_border), 1.0))
+        painter.setBrush(QColor(p.preview_bg))
+        painter.drawRoundedRect(box, 12.0, 12.0)
 
         # Subtle dot grid so scale changes feel grounded
-        painter.setPen(QPen(QColor(148, 163, 184, 24), 1.0))
+        grid_color = QColor(p.preview_grid)
+        grid_color.setAlpha(90)
+        painter.setPen(QPen(grid_color, 1.2))
         step = 22
         for gx in range(18, int(w) - 10, step):
             for gy in range(18, int(h) - 10, step):
@@ -427,7 +436,9 @@ class DonutPreviewCanvas(QWidget):
 
         # Highlight simulated screen edge/corner walls when demonstrating sponge adaptation
         if self._expanded and self._placement in ("edge", "corner"):
-            wall_pen = QPen(QColor(56, 189, 248, 170), 2.5, Qt.DashLine, Qt.RoundCap)
+            wall_color = QColor(p.accent)
+            wall_color.setAlpha(185)
+            wall_pen = QPen(wall_color, 2.5, Qt.DashLine, Qt.RoundCap)
             painter.setPen(wall_pen)
             painter.drawLine(3, 8, 3, int(h) - 8)
             if self._placement == "corner":

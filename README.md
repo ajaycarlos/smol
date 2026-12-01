@@ -143,11 +143,11 @@ Or run headless CLI operations directly:
 1. **Quick Floating Drop (Global)**: Hold `Ctrl` + drag any supported file on your desktop → hover onto a radial petal (`50 KB` – `1 MB` for images/PDFs, `5 MB` – `50 MB` for video/audio) → release to compress.
 2. **Dynamic Reduction Preview**: Watch the current-size dashed ring and `-XX%` reduction percentage badge live on the petals before dropping.
 3. **Quick-Action Modifiers**: Hold `Shift` during drop to copy result to clipboard, or hold `Alt` to replace original with trash undo.
-4. **Target Platform Limits**: Choose preset limits like Discord (25 MB), WhatsApp (16 MB), or Job Portal (500 KB) in Presets & Formats.
-5. **Dropzone Folder**: Set any folder as a watched dropzone in Preferences; drop files in your file manager to compress automatically in background.
-6. **Split-Screen Compare**: Click `Compare 🔍` in Results to inspect side-by-side original vs compressed images.
-7. **Clipboard Compression**: Press `Ctrl+Shift+V` or click `Clipboard 📋` to compress clipboard screenshots immediately.
-8. **Undo Replacement**: Press `Ctrl+Z` or click `Undo Replace ↩` to restore original files moved to Trash.
+4. **Target Platform Limits**: Choose preset limits like Discord (25 MB), WhatsApp (16 MB), or Job Portal (500 KB) in **Presets**.
+5. **Dropzone Folder**: Set any folder as a watched dropzone in **General**; drop files in your file manager to compress automatically in background.
+6. **Split-Screen Compare**: Click `Compare` in Recent compressions to inspect side-by-side original vs compressed images.
+7. **Clipboard Compression**: Press `Ctrl+Shift+V` or click `Clipboard` to compress clipboard screenshots immediately.
+8. **Undo Replacement**: Press `Ctrl+Z` or click `Undo Replace` to restore original files moved to Trash.
 
 ---
 

@@ -5,7 +5,7 @@
     1. Installs dependencies (uses build/requirements-win7.txt on Python 3.8 or when -Win7Compatible is set).
     2. Runs PyInstaller with build/pyinstaller_win.spec (UPX disabled for Windows 7 DLL safety).
     3. Creates a portable ZIP archive in dist/.
-    4. Compiles the Windows installer (SMOL-3.5.0-Setup.exe) via Inno Setup (ISCC.exe) if available.
+    4. Compiles the Windows installer (SMOL-4.0.0-Setup.exe) via Inno Setup (ISCC.exe) if available.
 .PARAMETER Win7Compatible
     Enforce Windows 7 SP1 compatibility checks (Python 3.8.x + build/requirements-win7.txt).
 .PARAMETER SkipInstaller

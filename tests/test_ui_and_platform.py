@@ -842,14 +842,15 @@ class TestUIAndPlatform(unittest.TestCase):
     def test_manual_summon_donut_toggling_clarity_and_state_sync(self) -> None:
         store = ConfigStore(self.root / "summon_cfg.json")
         controller = AppController(self.app, config_store=store)
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
-        # Tooltip and hint explain manual fallback / testing purpose clearly
+        # Tooltip and Home drop hint explain manual fallback / testing purpose clearly
         tip = controller.main_window.donut_btn.toolTip().lower()
-        hint = controller.main_window.donut_hint_lbl.text().lower()
+        hint = controller.main_window.home_drop_card.subtitle_lbl.text().lower()
         self.assertIn("test", tip)
         self.assertIn("fallback", tip)
-        self.assertIn("summon smol", hint)
+        self.assertIn("donut", hint)
         self.assertEqual(controller.main_window.donut_btn.text(), "Summon SMOL")
         self.assertFalse(controller.main_window.donut_btn.isChecked())
         self.assertEqual(controller.main_window.home_summon_btn.text(), "Summon SMOL")
@@ -921,23 +922,36 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(minimized, [True])
         controller.stop()
 
-    def test_main_window_dashboard_has_no_file_chooser_drop_zone(self) -> None:
+    def test_main_window_v4_navigation_home_drop_and_views(self) -> None:
         store = ConfigStore(self.root / "dashboard_cfg.json")
         controller = AppController(self.app, config_store=store)
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         mw = controller.main_window
-        self.assertFalse(hasattr(mw, "drop_zone"))
-        self.assertFalse(hasattr(mw, "files_submitted"))
-        self.assertFalse(hasattr(mw, "_open_file_picker"))
+        self.assertTrue(hasattr(mw, "home_drop_card"))
+        self.assertTrue(mw.home_drop_card.acceptDrops())
 
-        # Navigation rail switches cleanly between all 5 dashboard sections
-        self.assertEqual(mw.stack.count(), 5)
+        # Left sidebar switches cleanly across all 6 v4.0.0 views
+        self.assertEqual(mw.stack.count(), 6)
+        for idx in range(6):
+            mw._nav_buttons[idx].click()
+            self.assertEqual(mw.stack.currentIndex(), idx)
+
+        # Collapsible sidebar toggle collapses & expands cleanly
+        self.assertFalse(mw._sidebar_collapsed)
+        mw.sidebar_toggle_btn.click()
+        self.assertTrue(mw._sidebar_collapsed)
+        self.assertFalse(mw.brand_text_widget.isVisibleTo(mw))
+        mw.sidebar_toggle_btn.click()
+        self.assertFalse(mw._sidebar_collapsed)
+
+        # Inline queue card toggles cleanly on Home
         mw.switch_to_queue_tab()
-        self.assertEqual(mw.stack.currentWidget(), mw.batch_results_page)
-        self.assertEqual(mw.tabs.currentWidget(), mw.queue_view)
+        self.assertEqual(mw.stack.currentWidget(), mw.home_page)
+        self.assertFalse(mw.queue_card.isHidden())
         mw.switch_to_results_tab()
-        self.assertEqual(mw.tabs.currentWidget(), mw.results_view)
+        self.assertTrue(mw.queue_card.isHidden())
         controller.stop()
 
     def test_trigger_key_drag_repositions_donut_and_preserves_drop_support(self) -> None:

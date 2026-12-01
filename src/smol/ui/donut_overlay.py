@@ -443,6 +443,7 @@ class DonutOverlay(QWidget):
         self._pending_custom_paths: List[Path] = []
         self._custom_dialog: Optional[CustomTargetDialog] = None
         self._enable_sounds: bool = True
+        self._reduce_animations: bool = False
         self._hover_file_size: Optional[int] = None
         self._hover_file_category: Optional[str] = None
         self._modifier_action: Optional[str] = None
@@ -820,6 +821,22 @@ class DonutOverlay(QWidget):
                 self._snap_sound_effect.play()
         except Exception:
             pass
+
+    def set_reduce_animations(self, reduced: bool) -> None:
+        """Shorten or disable non-essential transition animations when reduced motion is enabled."""
+        self._reduce_animations = bool(reduced)
+        if self._reduce_animations:
+            self._radial_anim.setDuration(1)
+            self._branch_anim.setDuration(1)
+            self._action_anim.setDuration(1)
+            self._appear_anim.setDuration(1)
+            self._dismiss_anim.setDuration(1)
+        else:
+            self._radial_anim.setDuration(210)
+            self._branch_anim.setDuration(190)
+            self._action_anim.setDuration(180)
+            self._appear_anim.setDuration(165)
+            self._dismiss_anim.setDuration(140)
 
     def set_enable_sounds(self, enable: bool) -> None:
         self._enable_sounds = bool(enable)

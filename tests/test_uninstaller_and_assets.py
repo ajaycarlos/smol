@@ -512,7 +512,7 @@ class TestUninstallerAndAssets(unittest.TestCase):
         from smol import __version__
 
         repo_root = Path(__file__).resolve().parents[1]
-        self.assertEqual(__version__, "3.5.0")
+        self.assertEqual(__version__, "4.0.0")
 
         build_linux_sh = (repo_root / "build" / "scripts" / "build_linux.sh").read_text(encoding="utf-8")
         self.assertIn("Owner: ajaycarlos <ajaycarlos.is-a.dev>", build_linux_sh)
@@ -526,27 +526,27 @@ class TestUninstallerAndAssets(unittest.TestCase):
         self.assertIn("https://ajaycarlos.is-a.dev", build_appimage_sh)
 
         iss_text = (repo_root / "build" / "windows" / "smol_setup.iss").read_text(encoding="utf-8")
-        self.assertIn('#define MyAppVersion "3.5.0"', iss_text)
+        self.assertIn('#define MyAppVersion "4.0.0"', iss_text)
         self.assertIn("ajaycarlos.is-a.dev", iss_text)
         self.assertIn("Hold. Drag. Drop. Smol.", iss_text)
         self.assertNotIn("gmail.com", iss_text)
 
         pkgbuild = (repo_root / "packaging" / "aur" / "PKGBUILD").read_text(encoding="utf-8")
         self.assertIn("# Owner: ajaycarlos <ajaycarlos.is-a.dev>", pkgbuild)
-        self.assertIn("pkgver=3.5.0", pkgbuild)
+        self.assertIn("pkgver=4.0.0", pkgbuild)
         self.assertNotIn("gmail.com", pkgbuild)
 
         pyproject = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "3.5.0"', pyproject)
+        self.assertIn('version = "4.0.0"', pyproject)
         self.assertIn("ajaycarlos.is-a.dev", pyproject)
         self.assertNotIn("gmail.com", pyproject)
 
         winget = (repo_root / "packaging" / "winget" / "smol.yaml").read_text(encoding="utf-8")
-        self.assertIn("PackageVersion: 3.5.0", winget)
+        self.assertIn("PackageVersion: 4.0.0", winget)
         self.assertIn("https://ajaycarlos.is-a.dev", winget)
 
         scoop = (repo_root / "packaging" / "scoop" / "smol.json").read_text(encoding="utf-8")
-        self.assertIn('"version": "3.5.0"', scoop)
+        self.assertIn('"version": "4.0.0"', scoop)
 
 
 if __name__ == "__main__":

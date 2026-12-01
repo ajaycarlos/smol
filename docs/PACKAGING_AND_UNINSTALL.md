@@ -20,8 +20,8 @@ Pre-built installers for every release are published at:
 
 **Automated Release Publishing**: Push a Git tag matching `v*` to trigger the GitHub Actions release workflow:
 ```bash
-git tag v3.5.0
-git push origin v3.5.0
+git tag v4.0.0
+git push origin v4.0.0
 ```
 
 ---
@@ -129,8 +129,8 @@ Outputs in `dist/`:
 SMOL never leaves behind hidden background services or stray telemetry.
 
 ### Option A: In-App Uninstall (Deeply Nested)
-1. Open the SMOL dashboard window.
-2. Navigate to **Engines & About** in the left sidebar.
+1. Open the SMOL window.
+2. Navigate to **About** in the left sidebar.
 3. Scroll to the bottom and expand **Advanced & Maintenance ▸**.
 4. Click **Uninstall SMOL…** and confirm.
    - Stops global key hooks, hides the tray icon and donut, releases `smol.lock`, clears temp files, removes `~/.config/smol/` (or `%APPDATA%\SMOL\`), removes autostart entries, removes desktop/Start Menu shortcuts, and launches deferred cleanup for packaged binaries.

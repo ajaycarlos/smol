@@ -19,15 +19,23 @@ from PyQt5.QtWidgets import (
 )
 
 from smol.core.models import CompressionJob, JobStatus
+from smol.ui.theme import ThemePalette, get_theme_palette
 from smol.utils.formatting import format_bytes
 
 
 class _QueueRowWidget(QFrame):
     """Single item row inside BatchQueueView."""
 
-    def __init__(self, job: CompressionJob, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        job: CompressionJob,
+        palette: Optional[ThemePalette] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("QueueRow")
+        self._job = job
+        self._palette = palette or get_theme_palette()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
         layout.setSpacing(6)
@@ -45,7 +53,6 @@ class _QueueRowWidget(QFrame):
         top.addWidget(self.size_label)
 
         self.status_badge = QLabel("Queued")
-        self.status_badge.setStyleSheet("font-size: 11px; font-weight: 600;")
         top.addWidget(self.status_badge)
         layout.addLayout(top)
 
@@ -62,19 +69,33 @@ class _QueueRowWidget(QFrame):
 
         self.update_from_job(job)
 
+    def refresh_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        self.update_from_job(self._job)
+
+    def update_progress_only(self, progress: int) -> None:
+        self._job.progress = max(0, min(100, int(progress)))
+        self.progress_bar.setValue(self._job.progress)
+        self.status_badge.setText(f"Compressing ({self._job.progress}%)")
+        self.status_badge.setStyleSheet(
+            f"color: {self._palette.accent}; font-size: 11px; font-weight: 700;"
+        )
+
     def update_from_job(self, job: CompressionJob) -> None:
+        self._job = job
+        p = self._palette
         self.progress_bar.setValue(max(0, min(100, int(job.progress))))
         if job.original_size > 0:
             self.size_label.setText(format_bytes(job.original_size))
 
         color_map = {
-            JobStatus.PENDING: "#94a3b8",
-            JobStatus.RUNNING: "#6366f1",
-            JobStatus.SUCCESS: "#10b981",
-            JobStatus.SKIPPED: "#38bdf8",
-            JobStatus.WARNING: "#f59e0b",
-            JobStatus.ERROR: "#ef4444",
-            JobStatus.CANCELLED: "#94a3b8",
+            JobStatus.PENDING: p.text_muted,
+            JobStatus.RUNNING: p.accent,
+            JobStatus.SUCCESS: p.success,
+            JobStatus.SKIPPED: p.info,
+            JobStatus.WARNING: p.warning,
+            JobStatus.ERROR: p.error,
+            JobStatus.CANCELLED: p.text_muted,
         }
         label_map = {
             JobStatus.PENDING: "Queued",
@@ -85,7 +106,7 @@ class _QueueRowWidget(QFrame):
             JobStatus.ERROR: "Error",
             JobStatus.CANCELLED: "Cancelled",
         }
-        color = color_map.get(job.status, "#94a3b8")
+        color = color_map.get(job.status, p.text_muted)
         self.status_badge.setText(label_map.get(job.status, job.status.value))
         self.status_badge.setStyleSheet(f"color: {color}; font-size: 11px; font-weight: 700;")
 
@@ -105,6 +126,7 @@ class BatchQueueView(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._rows: Dict[int, _QueueRowWidget] = {}
+        self._palette: ThemePalette = get_theme_palette()
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -125,6 +147,7 @@ class BatchQueueView(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
         self._container = QWidget()
         self._list_layout = QVBoxLayout(self._container)
         self._list_layout.setContentsMargins(0, 0, 0, 0)
@@ -133,11 +156,16 @@ class BatchQueueView(QWidget):
         scroll.setWidget(self._container)
         root.addWidget(scroll, 1)
 
+    def refresh_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        for row in self._rows.values():
+            row.refresh_theme(palette)
+
     def set_jobs(self, jobs: List[CompressionJob]) -> None:
         """Populate queue view with a fresh list of CompressionJobs."""
         self.clear()
         for idx, job in enumerate(jobs):
-            row = _QueueRowWidget(job)
+            row = _QueueRowWidget(job, palette=self._palette)
             self._rows[idx] = row
             self._list_layout.insertWidget(self._list_layout.count() - 1, row)
         self.cancel_btn.setEnabled(bool(jobs))
@@ -150,9 +178,7 @@ class BatchQueueView(QWidget):
     def update_job_progress(self, index: int, progress: int) -> None:
         row = self._rows.get(index)
         if row is not None:
-            row.progress_bar.setValue(max(0, min(100, int(progress))))
-            row.status_badge.setText(f"Compressing ({progress}%)")
-            row.status_badge.setStyleSheet("color: #6366f1; font-size: 11px; font-weight: 700;")
+            row.update_progress_only(progress)
 
     def update_job(self, index: int, job: CompressionJob) -> None:
         row = self._rows.get(index)
