@@ -428,6 +428,12 @@ class TestUninstallerAndAssets(unittest.TestCase):
         for png_rel in (
             "assets/icons/smol_app_icon.png",
             "assets/icons/smol_app_icon_256.png",
+            "assets/icons/smol_app_icon_128.png",
+            "assets/icons/smol_app_icon_64.png",
+            "assets/icons/smol_app_icon_48.png",
+            "assets/icons/smol_app_icon_32.png",
+            "assets/icons/smol_app_icon_24.png",
+            "assets/icons/smol_app_icon_16.png",
             "assets/icons/smol_tray.png",
             "assets/icons/smol_donut_ring.png",
             "assets/icons/smol.ico",
@@ -436,6 +442,71 @@ class TestUninstallerAndAssets(unittest.TestCase):
         ):
             p = repo_root / png_rel
             self.assertTrue(p.is_file() and p.stat().st_size > 0, f"Missing or empty asset: {p}")
+
+    def test_windows_and_linux_icon_packaging_and_cache_refresh(self) -> None:
+        import struct
+
+        repo_root = Path(__file__).resolve().parents[1]
+
+        # 1. Windows .ico contains standard multi-size BMP/DIB frames (16..256)
+        ico_bytes = (repo_root / "assets" / "icons" / "smol.ico").read_bytes()
+        reserved, ico_type, count = struct.unpack_from("<HHH", ico_bytes, 0)
+        self.assertEqual((reserved, ico_type), (0, 1))
+        self.assertGreaterEqual(count, 7)
+        sizes_found = []
+        for idx in range(count):
+            w, _h, _c, _r, _p, _bpp, _sz, offset = struct.unpack_from("<BBBBHHII", ico_bytes, 6 + idx * 16)
+            sizes_found.append(256 if w == 0 else w)
+            # BMP DIB header size is 40
+            self.assertEqual(struct.unpack_from("<I", ico_bytes, offset)[0], 40)
+        for expected_sz in (16, 24, 32, 48, 64, 128, 256):
+            self.assertIn(expected_sz, sizes_found)
+
+        # 2. Inno Setup script installs smol.ico, binds Start Menu/Desktop shortcuts, and refreshes shell cache
+        iss_text = (repo_root / "build" / "windows" / "smol_setup.iss").read_text(encoding="utf-8")
+        self.assertIn('Source: "..\\..\\assets\\icons\\smol.ico"; DestDir: "{app}"', iss_text)
+        self.assertIn('IconFilename: "{app}\\smol.ico"', iss_text)
+        self.assertNotIn("{app}\\assets\\icons\\smol.ico", iss_text)
+        self.assertIn("SHChangeNotify", iss_text)
+        self.assertIn("CurUninstallStepChanged", iss_text)
+
+        # 3. Linux PyInstaller spec, desktop entry, install_user.sh, build_linux.sh, build_appimage.sh
+        linux_spec = (repo_root / "build" / "pyinstaller_linux.spec").read_text(encoding="utf-8")
+        self.assertIn("smol_app_icon_256.png", linux_spec)
+
+        desktop_text = (repo_root / "build" / "linux" / "smol.desktop").read_text(encoding="utf-8")
+        self.assertIn("Icon=smol", desktop_text)
+        self.assertIn("StartupWMClass=SMOL", desktop_text)
+
+        install_sh = (repo_root / "build" / "linux" / "install_user.sh").read_text(encoding="utf-8")
+        self.assertIn("_internal/assets/icons", install_sh)
+        self.assertIn("index.theme", install_sh)
+        self.assertIn("$DATA_HOME/pixmaps", install_sh)
+        self.assertIn("$PIXMAPS_DIR/smol.png", install_sh)
+        self.assertIn("gtk-update-icon-cache", install_sh)
+        self.assertIn("update-desktop-database", install_sh)
+
+        uninstall_sh = (repo_root / "build" / "linux" / "uninstall_user.sh").read_text(encoding="utf-8")
+        self.assertIn("$DATA_HOME/pixmaps/smol.png", uninstall_sh)
+        self.assertIn("gtk-update-icon-cache", uninstall_sh)
+        self.assertIn("update-desktop-database", uninstall_sh)
+
+        build_linux_sh = (repo_root / "build" / "scripts" / "build_linux.sh").read_text(encoding="utf-8")
+        self.assertIn("pixmaps/smol.png", build_linux_sh)
+        self.assertIn("update-icon-caches", build_linux_sh)
+        self.assertIn("$STAGE_TAR/icon.png", build_linux_sh)
+
+        build_appimage_sh = (repo_root / "build" / "scripts" / "build_appimage.sh").read_text(encoding="utf-8")
+        self.assertIn("$APPDIR/.DirIcon", build_appimage_sh)
+        self.assertIn("index.theme", build_appimage_sh)
+
+        # 4. Flatpak and AUR manifests point to valid icon paths
+        flatpak_yaml = (repo_root / "packaging" / "flatpak" / "com.github.ajaycarlos.smol.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("src/smol/assets/icons/smol.png", flatpak_yaml)
+        self.assertIn("assets/icons/smol_app_icon_256.png", flatpak_yaml)
+
+        main_py = (repo_root / "src" / "smol" / "main.py").read_text(encoding="utf-8")
+        self.assertIn('setDesktopFileName("smol")', main_py)
 
 
 if __name__ == "__main__":

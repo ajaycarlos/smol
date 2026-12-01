@@ -1,6 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=SMOL File Compressor
+Icon=smol
+NoDisplay=true
 MimeType=image/*;application/pdf;video/*;audio/*;application/zip;
 Actions=smolTarget200k;smolSmallest;smolGui;
 

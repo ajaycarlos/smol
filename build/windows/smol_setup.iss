@@ -31,6 +31,7 @@ OutputDir=..\..\dist
 OutputBaseFilename=SMOL-{#MyAppVersion}-Setup
 SetupIconFile=..\..\assets\icons\smol.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
+ChangesAssociations=yes
 Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
@@ -46,11 +47,12 @@ Name: "autostart"; Description: "Launch SMOL automatically when signing in to Wi
 
 [Files]
 Source: "..\..\dist\smol\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\assets\icons\smol.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\icons\smol.ico"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\smol.ico"; IconIndex: 0
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\assets\icons\smol.ico"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\smol.ico"; IconIndex: 0; Tasks: desktopicon
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SMOL"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
@@ -69,6 +71,25 @@ Type: filesandordirs; Name: "{localappdata}\SMOL"
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+procedure SHChangeNotify(wEventId: Longint; uFlags: Cardinal; dwItem1, dwItem2: Longint);
+  external 'SHChangeNotify@shell32.dll stdcall';
+
+procedure RefreshWindowsIconCache();
+var
+  ErrorCode: Integer;
+begin
+  // Notify Windows Shell / Explorer to reload shortcut and file association icons
+  SHChangeNotify($08000000, $0000, 0, 0);
+  Exec(ExpandConstant('{sys}\ie4uinit.exe'), '-show', '', SW_HIDE, ewNoWait, ErrorCode);
+  Exec(ExpandConstant('{sys}\ie4uinit.exe'), '-ClearIconCache', '', SW_HIDE, ewNoWait, ErrorCode);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    RefreshWindowsIconCache();
+end;
+
 function InitializeUninstall(): Boolean;
 var
   ErrorCode: Integer;
@@ -76,4 +97,10 @@ begin
   // Terminate any running SMOL instances cleanly so files and locks are released before uninstall
   Exec('taskkill.exe', '/f /im smol.exe', '', SW_HIDE, ewWaitUntilTerminated, ErrorCode);
   Result := True;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    RefreshWindowsIconCache();
 end;

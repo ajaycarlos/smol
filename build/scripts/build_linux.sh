@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build script for packaging SMOL on Linux (x86_64):
 #   1. PyInstaller standalone bundle (dist/smol/)
-#   2. User-local installer tarball (dist/smol-0.1.0-linux-x86_64.tar.gz)
-#   3. Debian/Ubuntu/Linux Mint .deb package (dist/smol_0.1.0_amd64.deb) if dpkg-deb is available
+#   2. User-local installer tarball (dist/smol-2.5.0-linux-x86_64.tar.gz)
+#   3. Debian/Ubuntu/Linux Mint .deb package (dist/smol_2.5.0_amd64.deb) if dpkg-deb is available
 
 set -euo pipefail
 
@@ -37,6 +37,8 @@ rm -rf "$REPO_ROOT/build/.stage_tar"
 mkdir -p "$STAGE_TAR/app"
 cp -a "$REPO_ROOT/dist/smol/." "$STAGE_TAR/app/"
 cp "$REPO_ROOT/build/linux/smol.desktop" "$STAGE_TAR/smol.desktop"
+cp "$REPO_ROOT/assets/icons/smol_app_icon_256.png" "$STAGE_TAR/icon.png"
+cp "$REPO_ROOT/assets/icons/smol_mark.svg" "$STAGE_TAR/icon.svg"
 cp "$REPO_ROOT/build/linux/install_user.sh" "$STAGE_TAR/install.sh"
 cp "$REPO_ROOT/build/linux/uninstall_user.sh" "$STAGE_TAR/uninstall.sh"
 chmod +x "$STAGE_TAR/install.sh" "$STAGE_TAR/uninstall.sh"
@@ -62,13 +64,20 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     sed 's|^Exec=.*|Exec=/opt/smol/smol|' "$REPO_ROOT/build/linux/smol.desktop" > "$DEB_STAGE/usr/share/applications/smol.desktop"
     chmod 644 "$DEB_STAGE/usr/share/applications/smol.desktop"
 
-    for sz in 32 64 128 256; do
-        mkdir -p "$DEB_STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps"
-        cp "$REPO_ROOT/assets/icons/smol_app_icon_${sz}.png" "$DEB_STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/smol.png"
+    for sz in 16 24 32 48 64 128 256; do
+        if [[ -f "$REPO_ROOT/assets/icons/smol_app_icon_${sz}.png" ]]; then
+            mkdir -p "$DEB_STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps"
+            cp "$REPO_ROOT/assets/icons/smol_app_icon_${sz}.png" "$DEB_STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/smol.png"
+            chmod 644 "$DEB_STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/smol.png"
+        fi
     done
-    mkdir -p "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps"
+    mkdir -p "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps" "$DEB_STAGE/usr/share/pixmaps"
     cp "$REPO_ROOT/assets/icons/smol_app_icon.png" "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps/smol.png"
     cp "$REPO_ROOT/assets/icons/smol_mark.svg" "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/smol.svg"
+    cp "$REPO_ROOT/assets/icons/smol_app_icon_256.png" "$DEB_STAGE/usr/share/pixmaps/smol.png"
+    chmod 644 "$DEB_STAGE/usr/share/icons/hicolor/512x512/apps/smol.png" \
+              "$DEB_STAGE/usr/share/icons/hicolor/scalable/apps/smol.svg" \
+              "$DEB_STAGE/usr/share/pixmaps/smol.png"
 
     cat > "$DEB_STAGE/DEBIAN/control" <<EOF
 Package: smol
@@ -88,11 +97,18 @@ EOF
     cat > "$DEB_STAGE/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
+touch -c /usr/share/icons/hicolor >/dev/null 2>&1 || true
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+if command -v update-icon-caches >/dev/null 2>&1; then
+    update-icon-caches /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+if command -v xdg-icon-resource >/dev/null 2>&1; then
+    xdg-icon-resource forceupdate >/dev/null 2>&1 || true
 fi
 EOF
     chmod 755 "$DEB_STAGE/DEBIAN/postinst"
@@ -100,11 +116,18 @@ EOF
     cat > "$DEB_STAGE/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
+touch -c /usr/share/icons/hicolor >/dev/null 2>&1 || true
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+if command -v update-icon-caches >/dev/null 2>&1; then
+    update-icon-caches /usr/share/icons/hicolor >/dev/null 2>&1 || true
+fi
+if command -v xdg-icon-resource >/dev/null 2>&1; then
+    xdg-icon-resource forceupdate >/dev/null 2>&1 || true
 fi
 EOF
     chmod 755 "$DEB_STAGE/DEBIAN/postrm"

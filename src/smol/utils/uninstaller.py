@@ -227,16 +227,35 @@ def update_linux_desktop_caches(data_home: Optional[Path] = None) -> None:
                 pass
 
     for icon_path in (icons_dir, "/usr/share/icons/hicolor"):
-        if Path(icon_path).is_dir():
+        icon_dir = Path(icon_path)
+        if icon_dir.is_dir():
             try:
-                subprocess.run(
-                    ["gtk-update-icon-cache", "-f", "-t", icon_path],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=3,
-                )
-            except Exception:
+                os.utime(str(icon_dir), None)
+            except OSError:
                 pass
+            for cmd in (
+                ["gtk-update-icon-cache", "-f", "-t", icon_path],
+                ["update-icon-caches", icon_path],
+            ):
+                try:
+                    subprocess.run(
+                        cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=3,
+                    )
+                except Exception:
+                    pass
+
+    try:
+        subprocess.run(
+            ["xdg-icon-resource", "forceupdate"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except Exception:
+        pass
 
     # KDE Sycoca refresh if available
     for sycoca_bin in ("kbuildsycoca6", "kbuildsycoca5"):
@@ -452,6 +471,8 @@ def collect_uninstall_targets(
             xdg_data / "metainfo" / "smol.appdata.xml",
             xdg_data / "metainfo" / "smol.metainfo.xml",
             xdg_data / "icons" / "hicolor" / "scalable" / "apps" / "smol.svg",
+            xdg_data / "pixmaps" / "smol.png",
+            xdg_data / "icons" / "smol.png",
         ]
 
         app_dir = xdg_data / "applications"

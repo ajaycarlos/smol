@@ -344,12 +344,22 @@ class AppController(QObject):
         self.app.setStyleSheet(build_stylesheet(theme))
 
     def _apply_app_icon(self) -> None:
-        app_icon = get_asset_path("icons", "smol_app_icon.png")
-        icon_path = app_icon if app_icon.exists() else get_asset_path("icons", "smol_tray.png")
-        if icon_path.exists():
-            icon = QIcon(str(icon_path))
+        icon = QIcon()
+        for sz in (16, 24, 32, 48, 64, 128, 256):
+            sized_icon = get_asset_path("icons", f"smol_app_icon_{sz}.png")
+            if sized_icon.exists():
+                icon.addFile(str(sized_icon))
+        full_icon = get_asset_path("icons", "smol_app_icon.png")
+        if full_icon.exists():
+            icon.addFile(str(full_icon))
+        if icon.isNull():
+            fallback = get_asset_path("icons", "smol_tray.png")
+            if fallback.exists():
+                icon = QIcon(str(fallback))
+        if not icon.isNull():
             self.app.setWindowIcon(icon)
             self.main_window.setWindowIcon(icon)
+            self.donut.setWindowIcon(icon)
 
     def _setup_tray(self) -> None:
         if self.tray_icon is not None:

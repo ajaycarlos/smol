@@ -427,15 +427,16 @@ def generate_icons(font_family: str) -> None:
     p.end()
     _save_qimage(app_512, ICONS_DIR / "smol_app_icon.png")
 
-    for sz in (256, 128, 64, 32):
+    for sz in (256, 128, 64, 48, 32, 24, 16):
         scaled = app_512.scaled(sz, sz, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         _save_qimage(scaled, ICONS_DIR / f"smol_app_icon_{sz}.png")
 
-    # Build multi-size smol.ico via Pillow
+    # Build multi-size smol.ico via Pillow using BMP/DIB frames for universal Windows 7/10/11 Explorer compatibility
     pil_icon = Image.open(str(ICONS_DIR / "smol_app_icon.png")).convert("RGBA")
     pil_icon.save(
         str(ICONS_DIR / "smol.ico"),
         format="ICO",
+        bitmap_format="bmp",
         sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
     )
 

@@ -169,6 +169,8 @@ def main(lock_path: Optional[str] = None, argv: Optional[object] = None) -> int:
         app = QApplication(sys.argv)
         app.setApplicationName("SMOL")
         app.setOrganizationName("SMOL")
+        if hasattr(app, "setDesktopFileName"):
+            app.setDesktopFileName("smol")
         app.setQuitOnLastWindowClosed(True)
 
         controller = AppController(

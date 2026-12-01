@@ -15,7 +15,9 @@ modules:
     build-commands:
       - pip3 install --no-index --find-links=file://${PWD} --prefix=${FLATPAK_DEST} .
       - install -Dm644 build/linux/smol.desktop ${FLATPAK_DEST}/share/applications/com.github.ajaycarlos.smol.desktop
-      - install -Dm644 src/smol/assets/icons/smol.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/com.github.ajaycarlos.smol.png
+      - sed -i 's|^Icon=.*|Icon=com.github.ajaycarlos.smol|' ${FLATPAK_DEST}/share/applications/com.github.ajaycarlos.smol.desktop
+      - install -Dm644 assets/icons/smol_app_icon_256.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/com.github.ajaycarlos.smol.png
+      - install -Dm644 assets/icons/smol_mark.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/com.github.ajaycarlos.smol.svg
     sources:
       - type: git
         url: https://github.com/ajaycarlos/smol-DnD-file-compressor.git

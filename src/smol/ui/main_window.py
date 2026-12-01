@@ -110,11 +110,12 @@ class BrandDonutMark(QWidget):
 class BrandWordmarkLabel(QWidget):
     """Crisp SMOL wordmark rendered in the bundled Cantarell brand font and donut palette."""
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, parent: Optional[QWidget] = None, align_center: bool = False) -> None:
         super().__init__(parent)
         self.setFixedHeight(26)
         self.setMinimumWidth(86)
         self._text = "SMOL"
+        self._align_center = align_center
 
     def text(self) -> str:
         return self._text
@@ -131,12 +132,15 @@ class BrandWordmarkLabel(QWidget):
         painter.setFont(font)
 
         rect = QRectF(0.0, 0.0, float(self.width()), float(self.height()))
-        grad = QLinearGradient(0.0, 0.0, 82.0, float(self.height()))
+        grad_x1 = float(self.width()) * 0.2 if self._align_center else 0.0
+        grad_x2 = float(self.width()) * 0.8 if self._align_center else 82.0
+        grad = QLinearGradient(grad_x1, 0.0, grad_x2, float(self.height()))
         grad.setColorAt(0.0, QColor("#818cf8"))
         grad.setColorAt(0.55, QColor("#6366f1"))
         grad.setColorAt(1.0, QColor("#38bdf8"))
         painter.setPen(QPen(grad, 1.0))
-        painter.drawText(rect, Qt.AlignLeft | Qt.AlignVCenter, self._text)
+        align = Qt.AlignCenter if self._align_center else (Qt.AlignLeft | Qt.AlignVCenter)
+        painter.drawText(rect, align, self._text)
 
 
 class _PresetCategoryControls:

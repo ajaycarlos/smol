@@ -66,7 +66,8 @@ cp "$APPDIR/smol.desktop" "$APPDIR/usr/share/applications/smol.desktop"
 # Icons
 if [[ -f "$REPO_ROOT/assets/icons/smol_app_icon_256.png" ]]; then
     cp "$REPO_ROOT/assets/icons/smol_app_icon_256.png" "$APPDIR/smol.png"
-    for sz in 32 64 128 256; do
+    cp "$REPO_ROOT/assets/icons/smol_app_icon_256.png" "$APPDIR/.DirIcon"
+    for sz in 16 24 32 48 64 128 256; do
         if [[ -f "$REPO_ROOT/assets/icons/smol_app_icon_${sz}.png" ]]; then
             mkdir -p "$APPDIR/usr/share/icons/hicolor/${sz}x${sz}/apps"
             cp "$REPO_ROOT/assets/icons/smol_app_icon_${sz}.png" \
@@ -74,9 +75,17 @@ if [[ -f "$REPO_ROOT/assets/icons/smol_app_icon_256.png" ]]; then
         fi
     done
 fi
+if [[ -f "$REPO_ROOT/assets/icons/smol_app_icon.png" ]]; then
+    mkdir -p "$APPDIR/usr/share/icons/hicolor/512x512/apps"
+    cp "$REPO_ROOT/assets/icons/smol_app_icon.png" \
+       "$APPDIR/usr/share/icons/hicolor/512x512/apps/smol.png"
+fi
 if [[ -f "$REPO_ROOT/assets/icons/smol_mark.svg" ]]; then
     cp "$REPO_ROOT/assets/icons/smol_mark.svg" \
        "$APPDIR/usr/share/icons/hicolor/scalable/apps/smol.svg"
+fi
+if [[ -f "/usr/share/icons/hicolor/index.theme" ]]; then
+    cp -f "/usr/share/icons/hicolor/index.theme" "$APPDIR/usr/share/icons/hicolor/index.theme"
 fi
 
 # AppRun script — launcher that sets up the environment

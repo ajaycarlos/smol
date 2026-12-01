@@ -45,7 +45,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon='../assets/icons/smol_tray.png',
+    icon='../assets/icons/smol_app_icon_256.png',
 )
 
 coll = COLLECT(

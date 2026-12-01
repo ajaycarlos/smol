@@ -320,12 +320,12 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(onboarding.current_page_index, 1)
         self.assertEqual(onboarding.arena.sample_file.filename, "presentation_hero.jpg")
         self.assertFalse(onboarding.arena.is_compressed)
-        self.assertTrue(onboarding.arena.result_card.isHidden())
+        self.assertIs(onboarding.arena.bottom_stack.currentWidget(), onboarding.arena.waiting_card)
 
         # Simulate drop on radial target (200 KB)
         onboarding.simulate_tutorial_drop("200 KB")
         self.assertTrue(onboarding.arena.is_compressed)
-        self.assertFalse(onboarding.arena.result_card.isHidden())
+        self.assertIs(onboarding.arena.bottom_stack.currentWidget(), onboarding.arena.result_card)
         self.assertEqual(onboarding.arena.last_result["output_name"], "presentation_hero_200kb.jpg")
         self.assertEqual(onboarding.arena.last_result["reduction"], "-95.6%")
 
@@ -338,6 +338,64 @@ class TestUIAndPlatform(unittest.TestCase):
         # Completing onboarding returns first_run_completed = True
         completed_cfg = onboarding.updated_config()
         self.assertTrue(completed_cfg["first_run_completed"])
+
+    def test_onboarding_tutorial_no_ctrl_required_formats_and_autodemo(self) -> None:
+        store = ConfigStore(self.root / "config.json")
+        cfg = store.load()
+
+        onboarding = OnboardingView(cfg)
+        self.addCleanup(onboarding.close)
+
+        onboarding.get_started_btn.click()
+        arena = onboarding.arena
+
+        # 1. No Ctrl required: drag_started activates the radial donut directly
+        arena._on_drag_started()
+        self.assertTrue(arena.donut_canvas.is_active)
+        self.assertIn("active", arena.hint_status.text().lower())
+        self.assertIn("38bdf8", arena.donut_box.styleSheet().lower())
+
+        # 2. Format switching across Image, PDF, Video, Archive
+        arena.select_format("pdf")
+        self.assertEqual(arena.sample_file.filename, "quarterly_report.pdf")
+        self.assertEqual(arena.donut_canvas.targets[0][0], "500 KB")
+        self.assertEqual(arena.donut_canvas.targets[1][0], "1 MB")
+
+        # Simulate drop on PDF
+        onboarding.simulate_tutorial_drop("500 KB")
+        self.assertTrue(arena.is_compressed)
+        self.assertEqual(arena.last_result["output_name"], "quarterly_report_500kb.pdf")
+        self.assertEqual(arena.orig_name_lbl.text(), "quarterly_report.pdf")
+        self.assertEqual(arena.comp_name_lbl.text(), "quarterly_report_500kb.pdf")
+        self.assertIn("488.0 KB", arena.comp_size_lbl.text())
+
+        # 3. Reset demo to try another sample
+        arena.reset_btn.click()
+        self.assertFalse(arena.is_compressed)
+        self.assertIs(arena.bottom_stack.currentWidget(), arena.waiting_card)
+
+        # 4. Video and Archive format tests
+        arena.select_format("video")
+        self.assertEqual(arena.sample_file.filename, "product_demo.mp4")
+        self.assertEqual(arena.donut_canvas.targets[0][0], "10 MB")
+        onboarding.simulate_tutorial_drop("10 MB")
+        self.assertEqual(arena.last_result["output_name"], "product_demo_10mb.mp4")
+        self.assertEqual(arena.last_result["reduction"], "-80.6%")
+
+        arena.select_format("archive")
+        self.assertEqual(arena.sample_file.filename, "project_bundle.zip")
+        self.assertEqual(arena.donut_canvas.targets[0][0], "10 MB")
+
+        # 5. Auto-demo progression through drag -> hover -> drop -> compressed result
+        arena.play_auto_demo()
+        self.assertTrue(arena.is_demo_running)
+        arena._on_auto_demo_tick()
+        self.assertTrue(arena.donut_canvas.is_active)
+        self.assertIn("dragging", arena.hint_status.text().lower())
+        while arena.is_demo_running:
+            arena._on_auto_demo_tick()
+        self.assertTrue(arena.is_compressed)
+        self.assertIs(arena.bottom_stack.currentWidget(), arena.result_card)
 
     def test_app_controller_startup_key_only_does_not_show_donut(self) -> None:
         store = ConfigStore(self.root / "config.json")
