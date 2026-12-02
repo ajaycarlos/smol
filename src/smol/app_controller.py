@@ -341,9 +341,19 @@ class AppController(QObject):
             self._worker_thread.wait(2500)
 
         if self.tray_icon is not None:
+            menu = self.tray_icon.contextMenu()
+            self.tray_icon.setContextMenu(None)
+            if menu is not None:
+                menu.deleteLater()
+            self._recent_menu = None
             self.tray_icon.hide()
             self.tray_icon.deleteLater()
             self.tray_icon = None
+
+        try:
+            self.app.aboutToQuit.disconnect(self.stop)
+        except Exception:
+            pass
 
         GLOBAL_TEMP_MANAGER.cleanup_all()
         if self._instance_guard is not None:
@@ -716,6 +726,10 @@ class AppController(QObject):
 
     def _apply_updated_config(self, new_config: Dict[str, Any]) -> None:
         prev_autostart = bool(self.config.get("launch_on_login", False))
+        prev_theme = (
+            str(self.config.get("theme", "auto")),
+            str(self.config.get("accent_color", "")),
+        )
         self.config = self.config_store.save(new_config)
         new_autostart = bool(self.config.get("launch_on_login", False))
         if new_autostart != prev_autostart:
@@ -734,7 +748,12 @@ class AppController(QObject):
         self._sync_donut_custom_target()
         if self._service_active:
             self._sync_folder_watcher()
-        self._apply_theme()
+        new_theme = (
+            str(self.config.get("theme", "auto")),
+            str(self.config.get("accent_color", "")),
+        )
+        if new_theme != prev_theme:
+            self._apply_theme()
         self.main_window.update_config_summary(self.config)
 
     def _sync_folder_watcher(self) -> None:

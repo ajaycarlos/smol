@@ -87,6 +87,19 @@ class TestV4UIAndThemes(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    def _register_controller_cleanup(self, controller: AppController) -> None:
+        controller.donut.set_enable_sounds(False)
+
+        def _cleanup() -> None:
+            controller.stop()
+            controller.main_window.close()
+            controller.main_window.deleteLater()
+            controller.donut.close()
+            controller.donut.deleteLater()
+            self.app.processEvents()
+
+        self.addCleanup(_cleanup)
+
     def test_dark_and_light_palettes_meet_contrast_requirements(self) -> None:
         for base_mode in ("dark", "light"):
             for preset_id, _label, dark_hex, _light_hex in ACCENT_PRESETS:
@@ -156,7 +169,7 @@ class TestV4UIAndThemes(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         mw = controller.main_window
@@ -195,6 +208,7 @@ class TestV4UIAndThemes(unittest.TestCase):
 
         # Verify OnboardingView renders cleanly in Light mode as well
         onboarding = OnboardingView(controller.config)
+        self.addCleanup(onboarding.deleteLater)
         self.addCleanup(onboarding.close)
         self.addCleanup(onboarding._stop_all_animations)
         self.assertEqual(onboarding._palette.mode, "light")
@@ -216,7 +230,7 @@ class TestV4UIAndThemes(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         mw = controller.main_window
@@ -273,7 +287,7 @@ class TestV4UIAndThemes(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         card = controller.main_window.home_drop_card
@@ -311,7 +325,7 @@ class TestV4UIAndThemes(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         about_texts = " ".join(lbl.text() for lbl in controller.main_window.about_page.findChildren(QLabel))

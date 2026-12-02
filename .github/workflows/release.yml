@@ -17,6 +17,7 @@ permissions:
 jobs:
   build-linux:
     runs-on: ubuntu-22.04
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -62,6 +63,8 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONPATH: src
+          PYTHONUNBUFFERED: "1"
+          PYTHONFAULTHANDLER: "1"
         run: |
           xvfb-run -a python -m unittest discover -s tests -v
 
@@ -86,6 +89,7 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -107,6 +111,8 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONPATH: src
+          PYTHONUNBUFFERED: "1"
+          PYTHONFAULTHANDLER: "1"
         run: |
           python -m unittest discover -s tests -v
 

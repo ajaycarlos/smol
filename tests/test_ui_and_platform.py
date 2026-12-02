@@ -94,6 +94,19 @@ class TestUIAndPlatform(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
+    def _register_controller_cleanup(self, controller: AppController) -> None:
+        controller.donut.set_enable_sounds(False)
+
+        def _cleanup() -> None:
+            controller.stop()
+            controller.main_window.close()
+            controller.main_window.deleteLater()
+            controller.donut.close()
+            controller.donut.deleteLater()
+            self.app.processEvents()
+
+        self.addCleanup(_cleanup)
+
     def test_linux_wayland_detection_and_capabilities(self) -> None:
         hooks = LinuxHooks()
         with patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland"}, clear=False):
@@ -265,7 +278,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
         controller.donut.summon(manual_pinned=True)
 
@@ -483,7 +496,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         # Simulate key-only hold -> donut stays IDLE/hidden
@@ -568,7 +581,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store1,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(ctrl1.stop)
+        self._register_controller_cleanup(ctrl1)
         ctrl1.start(show_window=False)
 
         loop1 = QEventLoop()
@@ -590,7 +603,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store2,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(ctrl2.stop)
+        self._register_controller_cleanup(ctrl2)
         ctrl2.start(show_window=False)
         self.assertTrue(ctrl2.donut.custom_configured)
         self.assertEqual(ctrl2.donut.custom_target_bytes, 75 * 1000)
@@ -670,7 +683,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         dropped_events = []
@@ -894,7 +907,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         # Tooltip and Home drop hint explain manual fallback / testing purpose clearly
@@ -981,7 +994,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         mw = controller.main_window
@@ -1026,7 +1039,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         controller.main_window.donut_btn.click()
@@ -1167,7 +1180,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         self.assertFalse(controller.main_window.isVisible())
@@ -1231,7 +1244,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         # Summon via Summon SMOL button
@@ -1341,7 +1354,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         controller.main_window.home_summon_btn.click()
@@ -1459,7 +1472,7 @@ class TestUIAndPlatform(unittest.TestCase):
 
         store = ConfigStore(self.root / "tick_reposition_cfg.json")
         controller = AppController(self.app, config_store=store, platform_hooks=_FakeHooks())
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         controller.main_window.home_summon_btn.click()
@@ -1537,7 +1550,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         controller.main_window.home_summon_btn.click()
@@ -1598,7 +1611,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
         donut = controller.donut
         donut.summon(manual_pinned=True)
@@ -1669,7 +1682,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
         controller.key_listener.set_dwell_ms(20)
 
@@ -1739,16 +1752,28 @@ class TestUIAndPlatform(unittest.TestCase):
         loop_custom = QEventLoop()
         controller.batch_completed.connect(lambda j: (custom_jobs.extend(j), loop_custom.quit()))
 
+        custom_errors: list = []
+
         def _fill_and_accept_custom():
-            dlg = controller.donut._custom_dialog
-            if dlg is not None:
-                dlg.value_spin.setValue(85.0)
-                idx = dlg.unit_combo.findText("KB")
-                if idx >= 0:
-                    dlg.unit_combo.setCurrentIndex(idx)
-                dlg.accept()
-            else:
-                QTimer.singleShot(25, _fill_and_accept_custom)
+            try:
+                dlg = controller.donut._custom_dialog
+                if dlg is not None:
+                    dlg.value_spin.setValue(85.0)
+                    idx = dlg.unit_combo.findText("KB")
+                    if idx >= 0:
+                        dlg.unit_combo.setCurrentIndex(idx)
+                    dlg.accept()
+                else:
+                    QTimer.singleShot(25, _fill_and_accept_custom)
+            except BaseException as exc:
+                custom_errors.append(exc)
+                if controller.donut._custom_dialog is not None:
+                    controller.donut._custom_dialog.reject()
+
+        def _watchdog_custom():
+            if controller.donut._custom_dialog is not None:
+                custom_errors.append(TimeoutError("CustomTargetDialog did not close in time"))
+                controller.donut._custom_dialog.reject()
 
         controller.donut.dropEvent(QDropEvent(custom_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
         self.assertTrue(controller.donut.is_awaiting_custom_input)
@@ -1756,8 +1781,11 @@ class TestUIAndPlatform(unittest.TestCase):
         controller._on_hold_ended()
         self.assertTrue(controller.donut.is_awaiting_custom_input)
         QTimer.singleShot(25, _fill_and_accept_custom)
+        QTimer.singleShot(4000, _watchdog_custom)
         QTimer.singleShot(5000, loop_custom.quit)
         loop_custom.exec_()
+        if custom_errors:
+            raise custom_errors[0]
 
         self.assertEqual(len(custom_jobs), 1)
         self.assertEqual(custom_jobs[0].output_path.name, "release_flow_85KB.jpg")
@@ -1792,7 +1820,7 @@ class TestUIAndPlatform(unittest.TestCase):
 
         store = ConfigStore(self.root / "cursor_spawn_cfg.json")
         controller = AppController(self.app, config_store=store, platform_hooks=_CursorHooks())
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         # Summon from GUI, park donut at a custom position, then hide via GUI
@@ -1873,7 +1901,7 @@ class TestUIAndPlatform(unittest.TestCase):
 
         store = ConfigStore(self.root / "anchored_cfg.json")
         controller = AppController(self.app, config_store=store, platform_hooks=_AnchoredHooks())
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
         controller.key_listener.set_dwell_ms(20)
         half = controller.donut.width() // 2
@@ -1978,7 +2006,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         controller.main_window.home_summon_btn.click()
@@ -2041,7 +2069,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         cancels = []
@@ -2093,7 +2121,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
         settings_calls = []
@@ -2142,19 +2170,33 @@ class TestUIAndPlatform(unittest.TestCase):
         donut.repaint()
 
         prefs_opened = []
+        prefs_errors: list = []
 
         def _close_prefs_if_open() -> None:
-            dlg = controller._active_preferences
-            if dlg is not None:
-                prefs_opened.append(True)
-                dlg.reject()
-            else:
-                QTimer.singleShot(20, _close_prefs_if_open)
+            try:
+                dlg = controller._active_preferences
+                if dlg is not None:
+                    prefs_opened.append(True)
+                    dlg.reject()
+                else:
+                    QTimer.singleShot(20, _close_prefs_if_open)
+            except BaseException as exc:
+                prefs_errors.append(exc)
+                if controller._active_preferences is not None:
+                    controller._active_preferences.reject()
+
+        def _watchdog_prefs() -> None:
+            if controller._active_preferences is not None:
+                prefs_errors.append(TimeoutError("PreferencesView did not close in time"))
+                controller._active_preferences.reject()
 
         QTimer.singleShot(20, _close_prefs_if_open)
+        QTimer.singleShot(4000, _watchdog_prefs)
         donut.mouseReleaseEvent(
             QMouseEvent(QEvent.MouseButtonRelease, set_local, start_pos + set_local, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
         )
+        if prefs_errors:
+            raise prefs_errors[0]
         self.assertEqual(settings_calls, [True])
         self.assertEqual(prefs_opened, [True])
         self.assertFalse(donut.is_action_drag_active)
@@ -2298,7 +2340,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
         controller._apply_updated_config(updated_cfg)
         self.assertEqual(controller.donut.size_scale, 1.35)
@@ -2430,7 +2472,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=False)
         mw = controller.main_window
 
@@ -2467,7 +2509,7 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=True)
 
         # Before onboarding completes: service inactive, listener stopped, tray hidden, donut gated off
@@ -2483,23 +2525,38 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertFalse(controller.compress_clipboard_image())
 
         # Close Get Started early without clicking "Start using SMOL"
+        early_errors: list = []
+
         def _close_early() -> None:
-            dlg = controller._active_onboarding
-            if dlg is not None:
-                # Confirm gating still holds while dialog is open
-                controller._on_hold_started()
-                controller.toggle_donut_manual()
-                self.assertEqual(controller.donut.state, DonutState.IDLE)
-                self.assertFalse(controller.donut.isVisible())
-                controller.activate_existing_instance()
-                self.assertFalse(controller.main_window.isVisible())
-                dlg.close()
-            else:
-                QTimer.singleShot(20, _close_early)
+            try:
+                dlg = controller._active_onboarding
+                if dlg is not None:
+                    # Confirm gating still holds while dialog is open
+                    controller._on_hold_started()
+                    controller.toggle_donut_manual()
+                    self.assertEqual(controller.donut.state, DonutState.IDLE)
+                    self.assertFalse(controller.donut.isVisible())
+                    controller.activate_existing_instance()
+                    self.assertFalse(controller.main_window.isVisible())
+                    dlg.close()
+                else:
+                    QTimer.singleShot(20, _close_early)
+            except BaseException as exc:
+                early_errors.append(exc)
+                if controller._active_onboarding is not None:
+                    controller._active_onboarding.reject()
+
+        def _watchdog_early() -> None:
+            if controller._active_onboarding is not None:
+                early_errors.append(TimeoutError("Early onboarding dialog did not close in time"))
+                controller._active_onboarding.reject()
 
         QTimer.singleShot(20, _close_early)
+        QTimer.singleShot(4000, _watchdog_early)
         with patch.object(self.app, "quit") as mock_quit:
             controller.open_onboarding()
+        if early_errors:
+            raise early_errors[0]
 
         # Closing early must NOT mark first_run_completed or launch main window / live service
         mock_quit.assert_called_once()
@@ -2517,27 +2574,42 @@ class TestUIAndPlatform(unittest.TestCase):
             config_store=store,
             platform_hooks=_NoHookPlatformHooks(),
         )
-        self.addCleanup(controller.stop)
+        self._register_controller_cleanup(controller)
         controller.start(show_window=True)
 
         self.assertFalse(controller.is_service_active)
 
+        finish_errors: list = []
+
         def _finish_onboarding() -> None:
-            dlg = controller._active_onboarding
-            if dlg is not None:
-                dlg.get_started_btn.click()
-                self.assertEqual(dlg.current_page_index, 1)
-                # Still gated while on tutorial stage
-                controller._on_hold_started()
-                self.assertEqual(controller.donut.state, DonutState.IDLE)
-                dlg.tutorial_next_btn.click()
-                self.assertEqual(dlg.current_page_index, 2)
-                dlg.start_btn.click()
-            else:
-                QTimer.singleShot(20, _finish_onboarding)
+            try:
+                dlg = controller._active_onboarding
+                if dlg is not None:
+                    dlg.get_started_btn.click()
+                    self.assertEqual(dlg.current_page_index, 1)
+                    # Still gated while on tutorial stage
+                    controller._on_hold_started()
+                    self.assertEqual(controller.donut.state, DonutState.IDLE)
+                    dlg.tutorial_next_btn.click()
+                    self.assertEqual(dlg.current_page_index, 2)
+                    dlg.start_btn.click()
+                else:
+                    QTimer.singleShot(20, _finish_onboarding)
+            except BaseException as exc:
+                finish_errors.append(exc)
+                if controller._active_onboarding is not None:
+                    controller._active_onboarding.reject()
+
+        def _watchdog_finish() -> None:
+            if controller._active_onboarding is not None:
+                finish_errors.append(TimeoutError("Onboarding completion dialog did not close in time"))
+                controller._active_onboarding.reject()
 
         QTimer.singleShot(20, _finish_onboarding)
+        QTimer.singleShot(4000, _watchdog_finish)
         controller.open_onboarding()
+        if finish_errors:
+            raise finish_errors[0]
 
         # After clicking "Start using SMOL": persisted, service active, main window visible, donut works
         self.assertTrue(controller.config.get("first_run_completed", False))
