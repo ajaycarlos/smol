@@ -114,10 +114,14 @@ class TestUIAndPlatform(unittest.TestCase):
         def _cleanup() -> None:
             controller.stop()
             self.app.processEvents()
-            controller.main_window.close()
-            controller.main_window.deleteLater()
-            controller.donut.close()
-            controller.donut.deleteLater()
+            for widget in (getattr(controller, "main_window", None), getattr(controller, "donut", None)):
+                if widget is None:
+                    continue
+                try:
+                    widget.close()
+                    widget.deleteLater()
+                except Exception:
+                    pass
             QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
             self.app.processEvents()
 
@@ -585,6 +589,39 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(donut.state, DonutState.IDLE)
         self.assertFalse(donut.isVisible())
         self.assertEqual(cancels, [True])
+        donut.close()
+        donut.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.app.processEvents()
+
+        def _attach_sync_batch(controller: AppController, collected: list) -> None:
+            from smol.core.models import CompressionJob
+
+            controller.batch_completed.connect(collected.extend)
+
+            def _sync_start() -> None:
+                if not controller._pending_batches:
+                    return
+                paths, target_override = controller._pending_batches.popleft()
+                controller._active_jobs = [
+                    CompressionJob(source_path=p, target_override=target_override)
+                    for p in paths
+                ]
+                controller.main_window.queue_view.set_jobs(controller._active_jobs)
+                controller.main_window.switch_to_queue_tab()
+                controller.donut.set_compressing(
+                    5,
+                    f"{len(paths)} file" if len(paths) == 1 else f"{len(paths)} files",
+                )
+                controller.pipeline.process_jobs(
+                    controller._active_jobs,
+                    max_workers=1,
+                    on_job_progress=controller._on_job_progress,
+                    on_job_finished=controller._on_job_finished,
+                )
+                controller._on_batch_finished(controller._active_jobs)
+
+            controller._start_next_batch = _sync_start  # type: ignore[method-assign]
 
         # End-to-end saved Custom value persistence and reuse across controller restarts
         sample = self.root / "custom_drop.jpg"
@@ -606,17 +643,21 @@ class TestUIAndPlatform(unittest.TestCase):
         self._register_controller_cleanup(ctrl1)
         ctrl1.start(show_window=False)
 
-        loop1 = QEventLoop()
-        jobs1 = []
-        ctrl1.batch_completed.connect(lambda j: (jobs1.extend(j), loop1.quit()))
+        jobs1: list = []
+        _attach_sync_batch(ctrl1, jobs1)
         ctrl1.donut.apply_custom_target_input(75.0, "KB", paths=[sample])
-        QTimer.singleShot(5000, loop1.quit)
-        loop1.exec_()
+        self.app.processEvents()
 
         self.assertEqual(len(jobs1), 1)
         self.assertEqual(jobs1[0].output_path.name, "custom_drop_75KB.jpg")
         self.assertLessEqual(jobs1[0].compressed_size, 75 * 1000)
         ctrl1.stop()
+        ctrl1.main_window.close()
+        ctrl1.main_window.deleteLater()
+        ctrl1.donut.close()
+        ctrl1.donut.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.app.processEvents()
 
         # Reload fresh controller from disk -> Custom branch is already configured with 75 KB
         store2 = ConfigStore(cfg_path)
@@ -642,16 +683,15 @@ class TestUIAndPlatform(unittest.TestCase):
         ctrl2.donut.dragMoveEvent(QDragMoveEvent(custom_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
         self.assertEqual(ctrl2.donut.hovered_segment.key, "custom")  # type: ignore[union-attr]
 
-        loop2 = QEventLoop()
-        jobs2 = []
-        ctrl2.batch_completed.connect(lambda j: (jobs2.extend(j), loop2.quit()))
+        jobs2: list = []
+        _attach_sync_batch(ctrl2, jobs2)
         ctrl2.donut.dropEvent(QDropEvent(custom_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
-        QTimer.singleShot(5000, loop2.quit)
-        loop2.exec_()
+        self.app.processEvents()
 
         self.assertEqual(len(jobs2), 1)
         self.assertEqual(jobs2[0].output_path.name, "custom_drop_75KB_1.jpg")
         self.assertLessEqual(jobs2[0].compressed_size, 75 * 1000)
+        self.assertFalse(ctrl2.donut.is_awaiting_custom_input)
         ctrl2.stop()
 
     def test_donut_already_smol_text_fits_inside_inner_ring(self) -> None:

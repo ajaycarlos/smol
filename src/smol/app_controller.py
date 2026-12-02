@@ -70,14 +70,16 @@ class _BatchWorker(QObject):
         self._cancel_event.set()
 
     def run(self) -> None:
-        self._pipeline.process_jobs(
-            self._jobs,
-            max_workers=self._max_workers,
-            on_job_progress=lambda idx, pct: self.job_progress.emit(idx, pct),
-            on_job_finished=lambda idx, job: self.job_finished.emit(idx, job),
-            is_cancelled=self._cancel_event.is_set,
-        )
-        self.batch_finished.emit(self._jobs)
+        try:
+            self._pipeline.process_jobs(
+                self._jobs,
+                max_workers=self._max_workers,
+                on_job_progress=lambda idx, pct: self.job_progress.emit(idx, pct),
+                on_job_finished=lambda idx, job: self.job_finished.emit(idx, job),
+                is_cancelled=self._cancel_event.is_set,
+            )
+        finally:
+            self.batch_finished.emit(self._jobs)
 
 
 class AppController(QObject):
@@ -338,9 +340,12 @@ class AppController(QObject):
 
         if self._worker is not None:
             self._worker.request_cancel()
-        if self._worker_thread is not None and self._worker_thread.isRunning():
-            self._worker_thread.quit()
-            self._worker_thread.wait(2500)
+        if self._worker_thread is not None:
+            if self._worker_thread.isRunning():
+                self._worker_thread.quit()
+                self._worker_thread.wait(2500)
+            self._worker_thread = None
+        self._worker = None
 
         if self.tray_icon is not None:
             menu = self.tray_icon.contextMenu()

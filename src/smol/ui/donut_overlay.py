@@ -11,6 +11,7 @@ expand, hover, and dismiss.
 from dataclasses import dataclass
 from enum import Enum
 import math
+import os
 from pathlib import Path
 import time
 from typing import Callable, List, Optional, Tuple
@@ -455,8 +456,8 @@ class DonutOverlay(QWidget):
         self._modifier_action: Optional[str] = None
         self._snap_sound_effect = None
         self._snap_sound_path: Optional[str] = None
+        self._snap_sound_attempted: bool = False
         self._last_sound_time: float = 0.0
-        self._init_sound_effect()
 
         self._radial_anim = QPropertyAnimation(self, b"radialProgress", self)
         self._radial_anim.setDuration(210)
@@ -803,7 +804,13 @@ class DonutOverlay(QWidget):
 
     def _init_sound_effect(self) -> None:
         self._snap_sound_effect = None
+        self._snap_sound_attempted = True
         if not getattr(self, "_enable_sounds", True):
+            return
+        if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() == "offscreen":
+            return
+        app = QApplication.instance()
+        if app is not None and str(app.platformName()).strip().lower() == "offscreen":
             return
         try:
             import io, math, struct, tempfile, wave
@@ -825,10 +832,19 @@ class DonutOverlay(QWidget):
 
             with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
                 f.write(buf.getvalue())
-                self._snap_sound_path = f.name
+                sound_path = f.name
+            self._snap_sound_path = sound_path
+
+            def _cleanup_sound_file(_obj=None, p: str = sound_path) -> None:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+
+            self.destroyed.connect(_cleanup_sound_file)
 
             effect = QSoundEffect(self)
-            effect.setSource(QUrl.fromLocalFile(self._snap_sound_path))
+            effect.setSource(QUrl.fromLocalFile(sound_path))
             effect.setVolume(0.35)
             self._snap_sound_effect = effect
         except Exception:
@@ -837,6 +853,8 @@ class DonutOverlay(QWidget):
     def _play_snap_sound(self) -> None:
         if not getattr(self, "_enable_sounds", True):
             return
+        if self._snap_sound_effect is None and not getattr(self, "_snap_sound_attempted", False):
+            self._init_sound_effect()
         now = time.monotonic()
         if now - getattr(self, "_last_sound_time", 0.0) < 0.06:
             return
@@ -865,8 +883,8 @@ class DonutOverlay(QWidget):
 
     def set_enable_sounds(self, enable: bool) -> None:
         self._enable_sounds = bool(enable)
-        if self._enable_sounds and self._snap_sound_effect is None:
-            self._init_sound_effect()
+        if not self._enable_sounds:
+            self._snap_sound_attempted = False
 
     def _segments_for_category(self, category: Optional[str]) -> List[RadialSegment]:
         clean_cat = "media" if category == "media" else "image"
