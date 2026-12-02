@@ -1719,8 +1719,10 @@ class TestUIAndPlatform(unittest.TestCase):
         # 1) Empty Ctrl+drag without files never displays visible donut; releasing Ctrl hides catcher immediately
         controller.key_listener.set_mouse_pressed(True)
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
-        time.sleep(0.10)
-        self.app.processEvents()
+        deadline = time.monotonic() + 0.5
+        while not controller.donut.is_waiting_for_drag and time.monotonic() < deadline:
+            time.sleep(0.01)
+            self.app.processEvents()
         self.assertTrue(controller.donut.is_waiting_for_drag)
         self.assertFalse(controller.donut.is_overlay_visible)
         self.assertEqual(controller.donut.state, DonutState.IDLE)
@@ -1743,8 +1745,10 @@ class TestUIAndPlatform(unittest.TestCase):
 
         controller.key_listener.set_mouse_pressed(True)
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
-        time.sleep(0.10)
-        self.app.processEvents()
+        deadline = time.monotonic() + 0.5
+        while not controller.donut.is_waiting_for_drag and time.monotonic() < deadline:
+            time.sleep(0.01)
+            self.app.processEvents()
         controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
         self.assertTrue(controller.donut.is_overlay_visible)
         self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
@@ -1761,8 +1765,10 @@ class TestUIAndPlatform(unittest.TestCase):
         # 2) Drop onto 50KB and IMMEDIATELY release trigger key -> compression completes cleanly
         controller.key_listener.set_mouse_pressed(True)
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
-        time.sleep(0.10)
-        self.app.processEvents()
+        deadline = time.monotonic() + 0.5
+        while not controller.donut.is_waiting_for_drag and time.monotonic() < deadline:
+            time.sleep(0.01)
+            self.app.processEvents()
         self.assertTrue(controller.donut.is_waiting_for_drag)
 
         controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))

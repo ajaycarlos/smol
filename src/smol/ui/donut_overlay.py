@@ -1376,11 +1376,13 @@ class DonutOverlay(QWidget):
         self._action_anim.stop()
         self._anim_timer.stop()
         if self._custom_dialog is not None:
+            dlg = self._custom_dialog
+            self._custom_dialog = None
             try:
-                self._custom_dialog.reject()
+                dlg.reject()
+                dlg.deleteLater()
             except Exception:
                 pass
-            self._custom_dialog = None
         self._pending_custom_paths = []
         self._awaiting_custom_input = False
         self._state = DonutState.IDLE
@@ -2160,34 +2162,41 @@ class DonutOverlay(QWidget):
                 dy = max(geom.top() + 8, min(geom.top() + geom.height() - hint_sz.height() - 8, dy))
             dlg.move(dx, dy)
 
-        dlg.show()
+        dlg.open()
         dlg.raise_()
         dlg.activateWindow()
         dlg.value_spin.setFocus()
         dlg.value_spin.selectAll()
 
-        accepted = dlg.exec_() == QDialog.Accepted
-        self._custom_dialog = None
-        self._awaiting_custom_input = False
-        val = dlg.selected_value()
-        unit = dlg.selected_unit()
-        try:
-            dlg.close()
-            dlg.deleteLater()
-        except Exception:
-            pass
-        if accepted:
-            self.apply_custom_target_input(
-                val,
-                unit,
-                paths=pending_paths,
-            )
-        else:
-            if pending_paths:
+        def _on_custom_dialog_finished(result: int) -> None:
+            if self._custom_dialog is not dlg:
+                try:
+                    dlg.deleteLater()
+                except Exception:
+                    pass
+                return
+            self._custom_dialog = None
+            self._awaiting_custom_input = False
+            accepted = result == QDialog.Accepted
+            val = dlg.selected_value()
+            unit = dlg.selected_unit()
+            try:
+                dlg.deleteLater()
+            except Exception:
+                pass
+            if accepted:
+                self.apply_custom_target_input(
+                    val,
+                    unit,
+                    paths=pending_paths,
+                )
+            elif pending_paths:
                 if self._manual_pinned:
                     self._cancel_drag_keeping_summoned()
                 else:
                     self.hide_overlay()
+
+        dlg.finished.connect(_on_custom_dialog_finished)
 
     def _prompt_custom_target_for_drop(self) -> None:
         paths = list(self._pending_custom_paths)
