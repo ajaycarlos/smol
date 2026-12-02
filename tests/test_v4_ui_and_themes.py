@@ -14,16 +14,41 @@ from smol import __version__
 from smol.app_controller import AppController
 from smol.config.store import ConfigStore
 from smol.core.models import CompressionJob, FileType, JobStatus
+from smol.platform.base import PlatformCapabilities, PlatformHooksBase
 from smol.ui.onboarding_view import OnboardingView
 from smol.ui.theme import (
     ACCENT_PRESETS,
     DARK_PALETTE,
     LIGHT_PALETTE,
+    apply_app_theme,
     build_qpalette,
     build_stylesheet,
     get_theme_palette,
 )
 from smol.utils.autostart import get_linux_autostart_path, is_autostart_enabled, set_autostart_enabled
+
+
+class _NoHookPlatformHooks(PlatformHooksBase):
+    """Avoid spawning real OS pynput X11/Win32 hook threads during UI/theme unit tests."""
+
+    def get_cursor_position(self):
+        return (120, 100)
+
+    def is_wayland(self) -> bool:
+        return False
+
+    def is_left_mouse_pressed(self) -> bool:
+        return False
+
+    def get_capabilities(self) -> PlatformCapabilities:
+        return PlatformCapabilities(
+            platform_name="Headless UI Test",
+            is_wayland=False,
+            global_hooks_supported=False,
+            transparency_supported=False,
+            status_summary="Headless UI test hooks",
+            detail_note="Global OS hooks disabled during UI tests.",
+        )
 
 
 def _get_qapp() -> QApplication:
@@ -124,8 +149,13 @@ class TestV4UIAndThemes(unittest.TestCase):
                 self.assertIn(selector, qss)
 
     def test_live_theme_and_accent_switching_updates_all_widgets(self) -> None:
+        self.addCleanup(lambda: apply_app_theme(self.app, "dark"))
         store = ConfigStore(self.root / "theme_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
         self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
@@ -166,6 +196,7 @@ class TestV4UIAndThemes(unittest.TestCase):
         # Verify OnboardingView renders cleanly in Light mode as well
         onboarding = OnboardingView(controller.config)
         self.addCleanup(onboarding.close)
+        self.addCleanup(onboarding._stop_all_animations)
         self.assertEqual(onboarding._palette.mode, "light")
         onboarding.grab()
         onboarding.get_started_btn.click()
@@ -180,7 +211,11 @@ class TestV4UIAndThemes(unittest.TestCase):
 
     def test_reduce_animations_and_general_settings_roundtrip(self) -> None:
         store = ConfigStore(self.root / "general_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
         self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
@@ -225,13 +260,19 @@ class TestV4UIAndThemes(unittest.TestCase):
         mw.close_behavior_combo.setCurrentIndex(idx_quit)
         quit_calls = []
         mw.quit_requested.connect(lambda: quit_calls.append(True))
-        mw.show()
-        mw.close()
+        with patch.object(self.app, "quit") as mock_quit:
+            mw.show()
+            mw.close()
+            mock_quit.assert_called_once()
         self.assertEqual(quit_calls, [True])
 
     def test_home_drop_card_accepts_supported_and_rejects_unsupported(self) -> None:
         store = ConfigStore(self.root / "home_drop.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
         self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
@@ -265,7 +306,11 @@ class TestV4UIAndThemes(unittest.TestCase):
         from PyQt5.QtWidgets import QLabel
 
         store = ConfigStore(self.root / "about_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
         self.addCleanup(controller.stop)
         controller.start(show_window=False)
 

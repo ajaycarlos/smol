@@ -26,7 +26,7 @@ from PyQt5.QtWidgets import QApplication, QSystemTrayIcon, QWidget
 from smol.app_controller import AppController
 from smol.config.store import ConfigStore
 from smol.core.models import CompressionMode
-from smol.platform.base import PlatformCapabilities
+from smol.platform.base import PlatformCapabilities, PlatformHooksBase
 from smol.platform.key_listener import KeyHoldListener
 from smol.platform.linux_hooks import LinuxHooks
 from smol.ui.donut_overlay import DonutOverlay, DonutState
@@ -55,6 +55,29 @@ class _FakeKey:
 class _FakeButton:
     def __init__(self, name: str = "left") -> None:
         self.name = name
+
+
+class _NoHookPlatformHooks(PlatformHooksBase):
+    """Avoid spawning live OS pynput X11/Win32 hook threads in headless UI tests."""
+
+    def get_cursor_position(self):
+        return (120, 100)
+
+    def is_wayland(self) -> bool:
+        return False
+
+    def is_left_mouse_pressed(self) -> bool:
+        return False
+
+    def get_capabilities(self) -> PlatformCapabilities:
+        return PlatformCapabilities(
+            platform_name="Headless UI Test",
+            is_wayland=False,
+            global_hooks_supported=False,
+            transparency_supported=False,
+            status_summary="Headless UI test hooks",
+            detail_note="Global OS hooks disabled during headless tests.",
+        )
 
 
 class TestUIAndPlatform(unittest.TestCase):
@@ -237,7 +260,12 @@ class TestUIAndPlatform(unittest.TestCase):
         cfg = store.load()
         self.assertEqual(cfg["image"]["target_bytes"], 200 * 1000)
 
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
         controller.donut.summon(manual_pinned=True)
 
@@ -450,12 +478,17 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_app_controller_startup_key_only_does_not_show_donut(self) -> None:
         store = ConfigStore(self.root / "config.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         # Simulate key-only hold -> donut stays IDLE/hidden
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
-        time.sleep(0.05)
+        time.sleep(0.08)
         self.assertEqual(controller.donut.state, DonutState.IDLE)
         self.assertFalse(controller.donut.isVisible())
         controller.key_listener._handle_release(_FakeKey("ctrl_l"))
@@ -530,7 +563,12 @@ class TestUIAndPlatform(unittest.TestCase):
 
         cfg_path = self.root / "custom_cfg.json"
         store1 = ConfigStore(cfg_path)
-        ctrl1 = AppController(self.app, config_store=store1)
+        ctrl1 = AppController(
+            self.app,
+            config_store=store1,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(ctrl1.stop)
         ctrl1.start(show_window=False)
 
         loop1 = QEventLoop()
@@ -547,7 +585,12 @@ class TestUIAndPlatform(unittest.TestCase):
 
         # Reload fresh controller from disk -> Custom branch is already configured with 75 KB
         store2 = ConfigStore(cfg_path)
-        ctrl2 = AppController(self.app, config_store=store2)
+        ctrl2 = AppController(
+            self.app,
+            config_store=store2,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(ctrl2.stop)
         ctrl2.start(show_window=False)
         self.assertTrue(ctrl2.donut.custom_configured)
         self.assertEqual(ctrl2.donut.custom_target_bytes, 75 * 1000)
@@ -622,7 +665,12 @@ class TestUIAndPlatform(unittest.TestCase):
         orig_bytes = sample.read_bytes()
 
         store = ConfigStore(self.root / "center_cancel_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         dropped_events = []
@@ -841,7 +889,11 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_manual_summon_donut_toggling_clarity_and_state_sync(self) -> None:
         store = ConfigStore(self.root / "summon_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
         self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
@@ -924,7 +976,11 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_main_window_v4_navigation_home_drop_and_views(self) -> None:
         store = ConfigStore(self.root / "dashboard_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
         self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
@@ -965,7 +1021,12 @@ class TestUIAndPlatform(unittest.TestCase):
         im.save(str(sample), "JPEG", quality=92)
 
         store = ConfigStore(self.root / "reposition_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         controller.main_window.donut_btn.click()
@@ -1101,7 +1162,12 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_tray_activation_toggles_main_window_visibility(self) -> None:
         store = ConfigStore(self.root / "tray_toggle_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         self.assertFalse(controller.main_window.isVisible())
@@ -1160,7 +1226,12 @@ class TestUIAndPlatform(unittest.TestCase):
         im.save(str(sample), "JPEG", quality=92)
 
         store = ConfigStore(self.root / "dblclick_reposition_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         # Summon via Summon SMOL button
@@ -1265,7 +1336,12 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_repositioning_starts_on_second_click_without_third_click(self) -> None:
         store = ConfigStore(self.root / "second_click_reposition_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         controller.main_window.home_summon_btn.click()
@@ -1383,6 +1459,7 @@ class TestUIAndPlatform(unittest.TestCase):
 
         store = ConfigStore(self.root / "tick_reposition_cfg.json")
         controller = AppController(self.app, config_store=store, platform_hooks=_FakeHooks())
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         controller.main_window.home_summon_btn.click()
@@ -1455,7 +1532,12 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_natural_two_click_drag_and_transparent_mask_passthrough(self) -> None:
         store = ConfigStore(self.root / "mask_and_2click_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         controller.main_window.home_summon_btn.click()
@@ -1511,7 +1593,12 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_near_edge_and_corner_sponge_wing_layout(self) -> None:
         store = ConfigStore(self.root / "edge_sponge_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
         donut = controller.donut
         donut.summon(manual_pinned=True)
@@ -1577,14 +1664,19 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertGreater(sample.stat().st_size, 100 * 1000)
 
         store = ConfigStore(self.root / "release_flow_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
         controller.key_listener.set_dwell_ms(20)
 
         # 1) Release trigger key BEFORE dropping -> donut hides cleanly
         controller.key_listener.set_mouse_pressed(True)
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
-        time.sleep(0.06)
+        time.sleep(0.10)
         self.app.processEvents()
         self.assertEqual(controller.donut.state, DonutState.SUMMONED)
         self.assertTrue(controller.donut.isVisible())
@@ -1602,7 +1694,7 @@ class TestUIAndPlatform(unittest.TestCase):
         # 2) Drop onto 50KB and IMMEDIATELY release trigger key -> compression completes cleanly
         controller.key_listener.set_mouse_pressed(True)
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
-        time.sleep(0.06)
+        time.sleep(0.10)
         self.app.processEvents()
         self.assertTrue(controller.donut.isVisible())
 
@@ -1700,6 +1792,7 @@ class TestUIAndPlatform(unittest.TestCase):
 
         store = ConfigStore(self.root / "cursor_spawn_cfg.json")
         controller = AppController(self.app, config_store=store, platform_hooks=_CursorHooks())
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         # Summon from GUI, park donut at a custom position, then hide via GUI
@@ -1780,6 +1873,7 @@ class TestUIAndPlatform(unittest.TestCase):
 
         store = ConfigStore(self.root / "anchored_cfg.json")
         controller = AppController(self.app, config_store=store, platform_hooks=_AnchoredHooks())
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
         controller.key_listener.set_dwell_ms(20)
         half = controller.donut.width() // 2
@@ -1790,7 +1884,7 @@ class TestUIAndPlatform(unittest.TestCase):
         input_state["key"] = True
         controller.key_listener.set_mouse_pressed(True, pos=(310, 250), require_move=False)
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
-        time.sleep(0.07)
+        time.sleep(0.10)
         self.app.processEvents()
 
         self.assertTrue(controller.key_listener.is_holding)
@@ -1846,7 +1940,7 @@ class TestUIAndPlatform(unittest.TestCase):
         input_state["key"] = True
         controller.key_listener.set_mouse_pressed(True, pos=(355, 290), require_move=False)
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
-        time.sleep(0.07)
+        time.sleep(0.10)
         self.app.processEvents()
 
         second_origin = (controller.donut.x(), controller.donut.y())
@@ -1879,7 +1973,12 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_forgiving_two_click_drag_timing_and_movement_buffer(self) -> None:
         store = ConfigStore(self.root / "forgiving_2click_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         controller.main_window.home_summon_btn.click()
@@ -1937,7 +2036,12 @@ class TestUIAndPlatform(unittest.TestCase):
         im.save(str(sample), "JPEG", quality=95)
 
         store = ConfigStore(self.root / "gui_keep_alive_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         cancels = []
@@ -1975,7 +2079,7 @@ class TestUIAndPlatform(unittest.TestCase):
         # 3) After outcome timer expires on GUI-summoned donut, it returns to SUMMONED ready for next drag
         controller.donut.show_outcome(DonutState.SUCCESS, "-45%", "40 KB saved", auto_hide_ms=40)
         loop = QEventLoop()
-        QTimer.singleShot(110, loop.quit)
+        QTimer.singleShot(250, loop.quit)
         loop.exec_()
         self.assertTrue(controller.donut.isVisible())
         self.assertTrue(controller.donut.is_manual_pinned)
@@ -1984,7 +2088,12 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_drag_to_action_radial_wings_and_drag_past_handoff_to_reposition(self) -> None:
         store = ConfigStore(self.root / "action_wings_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
 
         settings_calls = []
@@ -2184,7 +2293,12 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(updated_cfg["donut_scale"], 1.35)
 
         # Applying config to AppController resizes the live DonutOverlay cleanly
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
         controller._apply_updated_config(updated_cfg)
         self.assertEqual(controller.donut.size_scale, 1.35)
@@ -2311,7 +2425,12 @@ class TestUIAndPlatform(unittest.TestCase):
         from smol.utils.resources import get_asset_path
 
         store = ConfigStore(self.root / "brand_cfg.json")
-        controller = AppController(self.app, config_store=store)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self.addCleanup(controller.stop)
         controller.start(show_window=False)
         mw = controller.main_window
 
@@ -2343,9 +2462,13 @@ class TestUIAndPlatform(unittest.TestCase):
     def test_first_run_onboarding_gates_live_donut_and_early_close_does_not_launch(self) -> None:
         cfg_path = self.root / "first_run_gate.json"
         store = ConfigStore(cfg_path)
-        controller = AppController(self.app, config_store=store)
-        controller.start(show_window=True)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
         self.addCleanup(controller.stop)
+        controller.start(show_window=True)
 
         # Before onboarding completes: service inactive, listener stopped, tray hidden, donut gated off
         self.assertFalse(controller.is_service_active)
@@ -2389,9 +2512,13 @@ class TestUIAndPlatform(unittest.TestCase):
     def test_completing_onboarding_activates_live_donut_and_service(self) -> None:
         cfg_path = self.root / "complete_onboarding.json"
         store = ConfigStore(cfg_path)
-        controller = AppController(self.app, config_store=store)
-        controller.start(show_window=True)
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
         self.addCleanup(controller.stop)
+        controller.start(show_window=True)
 
         self.assertFalse(controller.is_service_active)
 

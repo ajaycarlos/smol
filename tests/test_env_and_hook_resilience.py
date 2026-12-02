@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -193,6 +195,45 @@ class TestEnvAndHookResilience(unittest.TestCase):
         self.assertTrue(listener.is_available)
         self.assertIsNone(listener.error_reason)
         listener.stop()
+
+    def test_key_hold_listener_stop_never_hangs_on_blocking_pynput_stop(self) -> None:
+        release_event = threading.Event()
+        self.addCleanup(release_event.set)
+
+        class _BlockingStopListener:
+            def __init__(self, **_kwargs) -> None:
+                self._ready = True
+                self.daemon = False
+
+            def start(self) -> None:
+                return None
+
+            def is_alive(self) -> bool:
+                return True
+
+            def stop(self) -> None:
+                release_event.wait(timeout=3.0)
+
+        mod = types.ModuleType("pynput")
+        kb_mod = types.ModuleType("pynput.keyboard")
+        mouse_mod = types.ModuleType("pynput.mouse")
+        kb_mod.Listener = _BlockingStopListener  # type: ignore[attr-defined]
+        mouse_mod.Listener = _BlockingStopListener  # type: ignore[attr-defined]
+        mod.keyboard = kb_mod  # type: ignore[attr-defined]
+        mod.mouse = mouse_mod  # type: ignore[attr-defined]
+
+        listener = KeyHoldListener(target_key="ctrl", dwell_ms=200)
+        with patch.dict(
+            sys.modules,
+            {"pynput": mod, "pynput.keyboard": kb_mod, "pynput.mouse": mouse_mod},
+        ):
+            self.assertTrue(listener.start())
+
+        t0 = time.monotonic()
+        listener.stop()
+        elapsed = time.monotonic() - t0
+        self.assertFalse(listener.is_available)
+        self.assertLess(elapsed, 1.5)
 
     def test_app_controller_fallback_mode_and_reinitialize_recovery(self) -> None:
         store = ConfigStore(self.root / "cfg.json")

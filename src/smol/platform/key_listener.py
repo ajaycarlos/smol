@@ -262,10 +262,7 @@ class KeyHoldListener:
                     logger.warning(
                         "Global mouse hook did not stay active; falling back to OS mouse state polling."
                     )
-                    try:
-                        mouse_listener.stop()
-                    except Exception:
-                        pass
+                    self._stop_pynput_listener(mouse_listener)
                     mouse_listener = None
             except Exception as mouse_exc:
                 logger.warning(
@@ -291,10 +288,7 @@ class KeyHoldListener:
         except Exception as exc:
             for listener in (kb_listener, mouse_listener):
                 if listener is not None:
-                    try:
-                        listener.stop()
-                    except Exception:
-                        pass
+                    self._stop_pynput_listener(listener)
             with self._lock:
                 self._reset_input_state_locked()
                 self._kb_listener = None
@@ -307,6 +301,19 @@ class KeyHoldListener:
                 )
             logger.warning("Global hotkey listener could not start: %s", exc)
             return False
+
+    @staticmethod
+    def _stop_pynput_listener(listener: Any, timeout_s: float = 0.35) -> None:
+        """Stop a pynput listener on a daemon thread so X11/Xlib shutdown cannot deadlock."""
+        def _do_stop() -> None:
+            try:
+                listener.stop()
+            except Exception:
+                pass
+
+        stopper = threading.Thread(target=_do_stop, daemon=True)
+        stopper.start()
+        stopper.join(timeout=max(0.05, float(timeout_s)))
 
     def stop(self) -> None:
         """Stop listening to hooks, cancel pending dwell timers, and reset state."""
@@ -326,10 +333,7 @@ class KeyHoldListener:
 
         for listener in (kb_listener, mouse_listener):
             if listener is not None:
-                try:
-                    listener.stop()
-                except Exception:
-                    pass
+                self._stop_pynput_listener(listener)
 
         if sync_thread is not None and sync_thread.is_alive():
             sync_thread.join(timeout=0.5)
