@@ -1,6 +1,6 @@
 # Owner: ajaycarlos <ajaycarlos.is-a.dev>
 pkgname=smol-bin
-pkgver=4.0.0
+pkgver=4.5.0
 pkgrel=1
 pkgdesc="Hold. Drag. Drop. Smol."
 arch=('x86_64')

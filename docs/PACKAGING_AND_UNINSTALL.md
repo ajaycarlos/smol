@@ -20,8 +20,8 @@ Pre-built installers for every release are published at:
 
 **Automated Release Publishing**: Push a Git tag matching `v*` to trigger the GitHub Actions release workflow:
 ```bash
-git tag v4.0.0
-git push origin v4.0.0
+git tag v4.5.0
+git push origin v4.5.0
 ```
 
 ---

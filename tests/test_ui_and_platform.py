@@ -96,6 +96,18 @@ class TestUIAndPlatform(unittest.TestCase):
         self.app.processEvents()
         self._tmp.cleanup()
 
+    def _register_widget_cleanup(self, widget: QWidget) -> None:
+        def _cleanup() -> None:
+            try:
+                widget.close()
+                widget.deleteLater()
+            except Exception:
+                pass
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+            self.app.processEvents()
+
+        self.addCleanup(_cleanup)
+
     def _register_controller_cleanup(self, controller: AppController) -> None:
         controller.donut.set_enable_sounds(False)
 
@@ -222,6 +234,8 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_donut_overlay_state_transitions_and_radial_segments(self) -> None:
         donut = DonutOverlay()
+        donut.set_enable_sounds(False)
+        self._register_widget_cleanup(donut)
         self.assertEqual(donut.state, DonutState.IDLE)
         self.assertFalse(donut._anim_timer.isActive())
 
@@ -332,11 +346,13 @@ class TestUIAndPlatform(unittest.TestCase):
         cfg = store.load()
 
         onboarding = OnboardingView(cfg)
+        self._register_widget_cleanup(onboarding)
         updated = onboarding.updated_config()
         self.assertTrue(updated["first_run_completed"])
         self.assertEqual(updated["trigger_key"], "ctrl")
 
         prefs = PreferencesView(cfg)
+        self._register_widget_cleanup(prefs)
         custom_idx = prefs.key_combo.findData("custom")
         prefs.key_combo.setCurrentIndex(custom_idx)
         prefs.custom_key_edit.setText("F9")
@@ -352,7 +368,7 @@ class TestUIAndPlatform(unittest.TestCase):
         cfg = store.load()
 
         onboarding = OnboardingView(cfg)
-        self.addCleanup(onboarding.close)
+        self._register_widget_cleanup(onboarding)
 
         # Stage 0: Clean Entry Screen
         self.assertEqual(onboarding.current_page_index, 0)
@@ -411,8 +427,8 @@ class TestUIAndPlatform(unittest.TestCase):
         cfg = store.load()
 
         onboarding = OnboardingView(cfg)
+        self._register_widget_cleanup(onboarding)
         onboarding.show()
-        self.addCleanup(onboarding.close)
         self.app.processEvents()
 
         onboarding.get_started_btn.click()
@@ -518,6 +534,8 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_smallest_custom_radial_branch_and_saved_custom_reuse(self) -> None:
         donut = DonutOverlay()
+        donut.set_enable_sounds(False)
+        self._register_widget_cleanup(donut)
         self.assertEqual(donut.segments[-1].key, "smallest_custom")
         self.assertTrue(donut.segments[-1].has_branch)
 
@@ -638,6 +656,8 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_donut_already_smol_text_fits_inside_inner_ring(self) -> None:
         donut = DonutOverlay()
+        donut.set_enable_sounds(False)
+        self._register_widget_cleanup(donut)
         donut.show_outcome(DonutState.SUCCESS, "Already smol", "Skipped", auto_hide_ms=0)
         inner_r = max(14.0, donut._CORE_RADIUS - donut._CORE_THICKNESS * 0.45)
         cx = donut.width() / 2.0
@@ -699,14 +719,16 @@ class TestUIAndPlatform(unittest.TestCase):
         controller.donut.cancel_requested.connect(lambda: cancel_events.append(True))
         controller.batch_completed.connect(lambda j: batch_events.extend(j))
 
-        # Simulate trigger key + sustained mouse drag summoning the donut via real bridge signal
+        # Simulate trigger key + sustained mouse drag arming the invisible drop-catcher via real bridge signal
         controller.key_listener.set_dwell_ms(25)
         controller.key_listener.set_mouse_pressed(True)
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
         time.sleep(0.08)
         self.app.processEvents()
         self.assertTrue(controller.key_listener.is_holding)
-        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        self.assertTrue(controller.donut.is_waiting_for_drag)
+        self.assertFalse(controller.donut.is_overlay_visible)
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
         self.assertTrue(controller.donut.isVisible())
 
         cx = controller.donut.width() / 2.0
@@ -719,8 +741,10 @@ class TestUIAndPlatform(unittest.TestCase):
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(str(sample))])
 
-        # Drag onto 50 KB petal first, then move back into the center cancel hole
+        # Drag onto 50 KB petal first (reveals donut), then move back into the center cancel hole
         controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.assertFalse(controller.donut.is_waiting_for_drag)
+        self.assertTrue(controller.donut.is_overlay_visible)
         self.assertIsNotNone(controller.donut.hovered_segment)
         self.assertFalse(controller.donut.center_cancel_hovered)
 
@@ -846,6 +870,8 @@ class TestUIAndPlatform(unittest.TestCase):
 
     def test_size_ring_expansion_requires_active_drag_not_plain_hover(self) -> None:
         donut = DonutOverlay()
+        donut.set_enable_sounds(False)
+        self._register_widget_cleanup(donut)
         donut.summon(manual_pinned=True)
 
         cx = donut.width() / 2.0
@@ -1690,19 +1716,43 @@ class TestUIAndPlatform(unittest.TestCase):
         controller.start(show_window=False)
         controller.key_listener.set_dwell_ms(20)
 
-        # 1) Release trigger key BEFORE dropping -> donut hides cleanly
+        # 1) Empty Ctrl+drag without files never displays visible donut; releasing Ctrl hides catcher immediately
         controller.key_listener.set_mouse_pressed(True)
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
         time.sleep(0.10)
         self.app.processEvents()
-        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        self.assertTrue(controller.donut.is_waiting_for_drag)
+        self.assertFalse(controller.donut.is_overlay_visible)
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
         self.assertTrue(controller.donut.isVisible())
 
         controller.key_listener._handle_release(_FakeKey("ctrl_l"))
         self.app.processEvents()
-        QTimer.singleShot(260, lambda: None)
+        self.assertFalse(controller.donut.is_waiting_for_drag)
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+        self.assertFalse(controller.donut.isVisible())
+        controller.key_listener.set_mouse_pressed(False)
+
+        # 1b) After a real file drag enters, releasing trigger key BEFORE dropping -> donut hides cleanly
+        cx, cy = controller.donut._core_center()
+        step = 360.0 / float(len(controller.donut.segments))
+        rad = math.radians((step / 2.0) - 90.0)
+        petal_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+
+        controller.key_listener.set_mouse_pressed(True)
+        controller.key_listener._handle_press(_FakeKey("ctrl_l"))
+        time.sleep(0.10)
+        self.app.processEvents()
+        controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.assertTrue(controller.donut.is_overlay_visible)
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
+
+        controller.key_listener._handle_release(_FakeKey("ctrl_l"))
+        self.app.processEvents()
         loop_hide = QEventLoop()
-        QTimer.singleShot(260, loop_hide.quit)
+        QTimer.singleShot(520, loop_hide.quit)
         loop_hide.exec_()
         self.assertEqual(controller.donut.state, DonutState.IDLE)
         self.assertFalse(controller.donut.isVisible())
@@ -1713,19 +1763,18 @@ class TestUIAndPlatform(unittest.TestCase):
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
         time.sleep(0.10)
         self.app.processEvents()
-        self.assertTrue(controller.donut.isVisible())
-
-        cx, cy = controller.donut._core_center()
-        step = 360.0 / float(len(controller.donut.segments))
-        rad = math.radians((step / 2.0) - 90.0)
-        petal_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
-        mime = QMimeData()
-        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+        self.assertTrue(controller.donut.is_waiting_for_drag)
 
         controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.assertTrue(controller.donut.is_overlay_visible)
         loop_drop = QEventLoop()
         done_jobs = []
-        controller.batch_completed.connect(lambda j: (done_jobs.extend(j), loop_drop.quit()))
+
+        def _on_drop_done(j):
+            done_jobs.extend(j)
+            loop_drop.quit()
+
+        controller.batch_completed.connect(_on_drop_done)
         controller.donut.dropEvent(QDropEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
         # Release Ctrl + mouse immediately after dropping
         controller.key_listener.set_mouse_pressed(False)
@@ -1734,6 +1783,10 @@ class TestUIAndPlatform(unittest.TestCase):
 
         QTimer.singleShot(5000, loop_drop.quit)
         loop_drop.exec_()
+        try:
+            controller.batch_completed.disconnect(_on_drop_done)
+        except Exception:
+            pass
         self.assertEqual(len(done_jobs), 1)
         self.assertLessEqual(done_jobs[0].compressed_size, 50 * 1000)
 
@@ -1840,13 +1893,27 @@ class TestUIAndPlatform(unittest.TestCase):
         controller.main_window.donut_btn.click()
         self.assertFalse(controller.donut.isVisible())
 
-        # Subsequent trigger key + drag MUST spawn at current cursor, NOT parked position
+        # Subsequent trigger key + drag MUST arm at current cursor, NOT parked position, and stay invisible until files enter
         cursor_state["pos"] = (320, 260)
         controller._on_hold_started()
         self.assertTrue(controller.donut.isVisible())
+        self.assertTrue(controller.donut.is_waiting_for_drag)
+        self.assertFalse(controller.donut.is_overlay_visible)
         self.assertFalse(controller.donut.is_manual_pinned)
         self.assertEqual((controller.donut.x() + half, controller.donut.y() + half), (320, 260))
         self.assertNotEqual((controller.donut.x(), controller.donut.y()), parked_origin)
+
+        # Once a real file drag enters, donut reveals at the anchored cursor spot
+        sample = self.root / "cursor_spawn_file.jpg"
+        Image.new("RGB", (64, 64), (10, 40, 80)).save(str(sample), "JPEG")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+        controller.donut.dragEnterEvent(
+            QDragEnterEvent(QPoint(half, half), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertTrue(controller.donut.is_overlay_visible)
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
+        self.assertEqual((controller.donut.x() + half, controller.donut.y() + half), (320, 260))
 
         # Trigger-key donut MUST stay anchored at its initial spawn spot while trigger key is held
         cursor_state["pos"] = (480, 350)
@@ -1858,7 +1925,12 @@ class TestUIAndPlatform(unittest.TestCase):
         controller.donut.show_outcome(DonutState.SUCCESS, "-40%", "20 KB saved", auto_hide_ms=0)
         cursor_state["pos"] = (280, 240)
         controller._on_hold_started()
-        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        self.assertTrue(controller.donut.is_waiting_for_drag)
+        self.assertEqual((controller.donut.x() + half, controller.donut.y() + half), (280, 240))
+        controller.donut.dragEnterEvent(
+            QDragEnterEvent(QPoint(half, half), Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
         self.assertEqual((controller.donut.x() + half, controller.donut.y() + half), (280, 240))
 
         # Hiding and re-summoning from GUI still restores the parked GUI position
@@ -1910,7 +1982,7 @@ class TestUIAndPlatform(unittest.TestCase):
         controller.key_listener.set_dwell_ms(20)
         half = controller.donut.width() // 2
 
-        # 1) Trigger key + drag summons donut at exact instant cursor spot and keeps it stationary
+        # 1) Trigger key + drag arms invisible drop-catcher at exact instant cursor spot and keeps it stationary
         input_state["pos"] = (310, 250)
         input_state["mouse"] = True
         input_state["key"] = True
@@ -1921,7 +1993,9 @@ class TestUIAndPlatform(unittest.TestCase):
 
         self.assertTrue(controller.key_listener.is_holding)
         self.assertTrue(controller.donut.isVisible())
-        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        self.assertTrue(controller.donut.is_waiting_for_drag)
+        self.assertFalse(controller.donut.is_overlay_visible)
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
         initial_origin = (controller.donut.x(), controller.donut.y())
         self.assertEqual((initial_origin[0] + half, initial_origin[1] + half), (310, 250))
 
@@ -1932,11 +2006,13 @@ class TestUIAndPlatform(unittest.TestCase):
             self.app.processEvents()
         self.assertEqual((controller.donut.x(), controller.donut.y()), initial_origin)
 
-        # Duplicate hold signal while already SUMMONED keeps donut anchored
+        # Duplicate hold signal while already waiting keeps catcher anchored and invisible
         controller._on_hold_started()
+        self.assertTrue(controller.donut.is_waiting_for_drag)
+        self.assertFalse(controller.donut.is_overlay_visible)
         self.assertEqual((controller.donut.x(), controller.donut.y()), initial_origin)
 
-        # Hovering onto donut and leaving while Ctrl stays held also leaves donut anchored
+        # Hovering onto donut with real file reveals it, and leaving while Ctrl stays held keeps it anchored
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(str(sample))])
         cx, cy = controller.donut._core_center()
@@ -1945,6 +2021,7 @@ class TestUIAndPlatform(unittest.TestCase):
         petal_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
 
         controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+        self.assertTrue(controller.donut.is_overlay_visible)
         self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
         controller.donut.dragLeaveEvent(QDragLeaveEvent())
         self.assertEqual(controller.donut.state, DonutState.SUMMONED)
@@ -2304,6 +2381,7 @@ class TestUIAndPlatform(unittest.TestCase):
         cfg = store.load()
 
         prefs = PreferencesView(cfg)
+        self._register_widget_cleanup(prefs)
         self.assertEqual(prefs.donut_size_slider.value(), 100)
         self.assertEqual(prefs.folded_preview.size_scale, 1.0)
         self.assertEqual(prefs.expanded_preview.size_scale, 1.0)
@@ -2367,6 +2445,8 @@ class TestUIAndPlatform(unittest.TestCase):
 
         for scale in (0.75, 1.0, 1.35):
             donut = DonutOverlay(size_scale=scale)
+            donut.set_enable_sounds(False)
+            self._register_widget_cleanup(donut)
             donut.summon(manual_pinned=True)
             donut._scale_current = 1.0
             donut._action_drag_active = True
@@ -2404,6 +2484,8 @@ class TestUIAndPlatform(unittest.TestCase):
         from PyQt5.QtGui import QImage, QPainter
 
         donut = DonutOverlay()
+        donut.set_enable_sounds(False)
+        self._register_widget_cleanup(donut)
         donut.summon(manual_pinned=True)
         donut._action_drag_active = True
         donut._action_progress = 1.0
@@ -2431,6 +2513,8 @@ class TestUIAndPlatform(unittest.TestCase):
         folder.mkdir()
 
         donut = DonutOverlay()
+        donut.set_enable_sounds(False)
+        self._register_widget_cleanup(donut)
         donut.summon(manual_pinned=True)
         dropped = []
         donut.files_dropped.connect(lambda p: dropped.append(p))
@@ -2622,10 +2706,156 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertTrue(controller.main_window.isVisible())
 
         controller._on_hold_started()
-        self.assertEqual(controller.donut.state, DonutState.SUMMONED)
+        self.assertTrue(controller.donut.is_waiting_for_drag)
+        self.assertFalse(controller.donut.is_overlay_visible)
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
         self.assertTrue(controller.donut.isVisible())
+
+        sample = self.root / "onboard_live.jpg"
+        Image.new("RGB", (64, 64), (30, 80, 140)).save(str(sample), "JPEG")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(str(sample))])
+        center = QPoint(controller.donut.width() // 2, controller.donut.height() // 2)
+        controller.donut.dragEnterEvent(
+            QDragEnterEvent(center, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+        )
+        self.assertFalse(controller.donut.is_waiting_for_drag)
+        self.assertTrue(controller.donut.is_overlay_visible)
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
         self.assertEqual([w.key for w in controller.donut.action_wings], ["settings", "hide", "quit"])
         self.assertEqual(controller.donut.segments[-1].key, "smallest_custom")
+        controller.stop()
+
+    def test_empty_ctrl_drag_stays_invisible_while_real_file_drag_reveals_and_compresses(self) -> None:
+        from PyQt5.QtGui import QImage, QPainter
+
+        sample = self.root / "real_drag.jpg"
+        rng = random.Random(77)
+        im = Image.new("RGB", (800, 600))
+        draw = ImageDraw.Draw(im)
+        for _ in range(200):
+            x0, y0 = rng.randint(0, 700), rng.randint(0, 500)
+            draw.rectangle((x0, y0, x0 + 70, y0 + 70), fill=(rng.randint(0, 255), 90, 160))
+        im.save(str(sample), "JPEG", quality=96)
+
+        store = ConfigStore(self.root / "empty_vs_file_drag_cfg.json")
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self._register_controller_cleanup(controller)
+        controller.start(show_window=False)
+        controller.key_listener.set_dwell_ms(30)
+
+        visibility_events = []
+        controller.donut.visibility_changed.connect(lambda v: visibility_events.append(v))
+
+        # 1) Empty Ctrl + mouse drag (e.g. desktop marquee selection): no visible donut/wings
+        controller.key_listener._handle_press(_FakeKey("ctrl_l"))
+        controller.key_listener._handle_mouse_click(100, 100, _FakeButton("left"), True)
+        controller.key_listener._handle_mouse_move(160, 140)
+        time.sleep(0.08)
+        self.app.processEvents()
+
+        self.assertTrue(controller.key_listener.is_holding)
+        self.assertTrue(controller.donut.is_waiting_for_drag)
+        self.assertFalse(controller.donut.is_overlay_visible)
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+        self.assertEqual(visibility_events, [])
+        self.assertEqual(controller.main_window.donut_btn.text(), "Summon SMOL")
+        self.assertFalse(controller.main_window.donut_btn.isChecked())
+        self.assertFalse(controller.donut._anim_timer.isActive())
+
+        # Render offscreen to prove zero visible donut/petal/wing pixels are drawn while waiting
+        img_wait = QImage(controller.donut.size(), QImage.Format_ARGB32)
+        img_wait.fill(Qt.transparent)
+        p_wait = QPainter(img_wait)
+        cx, cy = controller.donut._core_center()
+        controller.donut.render_overlay_contents(p_wait, cx, cy, include_hit_backing=True)
+        p_wait.end()
+        max_alpha_wait = max(
+            (img_wait.pixelColor(x, y).alpha() for y in range(0, img_wait.height(), 8) for x in range(0, img_wait.width(), 8)),
+            default=0,
+        )
+        self.assertLessEqual(max_alpha_wait, 1)
+
+        # Non-file MIME drag (e.g. selected text) keeps donut invisible and ignores drop
+        text_mime = QMimeData()
+        text_mime.setText("selected text without files")
+        text_enter = QDragEnterEvent(
+            QPoint(int(round(cx)), int(round(cy))), Qt.CopyAction, text_mime, Qt.LeftButton, Qt.ControlModifier
+        )
+        controller.donut.dragEnterEvent(text_enter)
+        self.assertFalse(text_enter.isAccepted())
+        self.assertTrue(controller.donut.is_waiting_for_drag)
+        self.assertFalse(controller.donut.is_overlay_visible)
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+        self.assertEqual(visibility_events, [])
+
+        # Releasing mouse after empty Ctrl+drag immediately closes the invisible catcher
+        controller.key_listener._handle_mouse_click(160, 140, _FakeButton("left"), False)
+        controller.key_listener._handle_release(_FakeKey("ctrl_l"))
+        self.app.processEvents()
+        self.assertFalse(controller.donut.is_waiting_for_drag)
+        self.assertFalse(controller.donut.isVisible())
+        self.assertEqual(visibility_events, [])
+
+        # 2) Safety timeout closes an unrevealed drag catcher if release was missed
+        controller._on_hold_started()
+        self.assertTrue(controller.donut.is_waiting_for_drag)
+        controller.donut._on_empty_drag_timeout()
+        self.assertFalse(controller.donut.is_waiting_for_drag)
+        self.assertFalse(controller.donut.isVisible())
+
+        # 3) Real file drag with Ctrl reveals donut with visible pixels and compresses on drop
+        controller.key_listener._handle_press(_FakeKey("ctrl_l"))
+        controller.key_listener._handle_mouse_click(200, 200, _FakeButton("left"), True)
+        controller.key_listener._handle_mouse_move(240, 220)
+        time.sleep(0.08)
+        self.app.processEvents()
+        self.assertTrue(controller.donut.is_waiting_for_drag)
+
+        file_mime = QMimeData()
+        file_mime.setUrls([QUrl.fromLocalFile(str(sample))])
+        step = 360.0 / float(len(controller.donut.segments))
+        rad = math.radians((step / 2.0) - 90.0)
+        petal_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
+
+        file_enter = QDragEnterEvent(petal_pt, Qt.CopyAction, file_mime, Qt.LeftButton, Qt.ControlModifier)
+        controller.donut.dragEnterEvent(file_enter)
+        self.assertTrue(file_enter.isAccepted())
+        self.assertFalse(controller.donut.is_waiting_for_drag)
+        self.assertTrue(controller.donut.is_overlay_visible)
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
+        self.assertEqual(visibility_events, [True])
+
+        # Let appear animation finish and verify visible pixels are now rendered
+        appear_loop = QEventLoop()
+        QTimer.singleShot(250, appear_loop.quit)
+        appear_loop.exec_()
+        img_live = QImage(controller.donut.size(), QImage.Format_ARGB32)
+        img_live.fill(Qt.transparent)
+        p_live = QPainter(img_live)
+        controller.donut.render_overlay_contents(p_live, cx, cy, include_hit_backing=True)
+        p_live.end()
+        max_alpha_live = max(
+            (img_live.pixelColor(x, y).alpha() for y in range(0, img_live.height(), 8) for x in range(0, img_live.width(), 8)),
+            default=0,
+        )
+        self.assertGreater(max_alpha_live, 100)
+
+        loop = QEventLoop()
+        jobs = []
+        controller.batch_completed.connect(lambda j: (jobs.extend(j), loop.quit()))
+        controller.donut.dropEvent(QDropEvent(petal_pt, Qt.CopyAction, file_mime, Qt.LeftButton, Qt.ControlModifier))
+        controller.key_listener._handle_mouse_click(240, 220, _FakeButton("left"), False)
+        controller.key_listener._handle_release(_FakeKey("ctrl_l"))
+        QTimer.singleShot(5000, loop.quit)
+        loop.exec_()
+
+        self.assertEqual(len(jobs), 1)
+        self.assertLessEqual(jobs[0].compressed_size, 50 * 1000)
         controller.stop()
 
 

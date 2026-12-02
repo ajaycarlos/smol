@@ -593,6 +593,9 @@ class AppController(QObject):
             self.donut.raise_()
             self._on_donut_visibility_changed(self.donut.isVisible())
             return
+        if self.donut.is_waiting_for_drag:
+            self.donut.summon(manual_pinned=True)
+            return
         if self.donut.isVisible() or self.donut.state != DonutState.IDLE:
             self.donut.hide_overlay()
         else:
@@ -654,6 +657,11 @@ class AppController(QObject):
                 self._apply_updated_config(dialog.updated_config())
         finally:
             self._active_onboarding = None
+            try:
+                dialog.close()
+                dialog.deleteLater()
+            except Exception:
+                pass
 
         if self._stopping:
             return
@@ -691,6 +699,11 @@ class AppController(QObject):
                 self._apply_updated_config(dialog.updated_config())
         finally:
             self._active_preferences = None
+            try:
+                dialog.close()
+                dialog.deleteLater()
+            except Exception:
+                pass
 
     def _sync_donut_custom_target(self) -> None:
         custom_cfg = self.config.get("custom_target", {})
@@ -831,7 +844,9 @@ class AppController(QObject):
             ):
                 self.donut.raise_()
                 return
-        self.donut.summon(manual_pinned=False)
+            if self.donut.is_waiting_for_drag:
+                return
+        self.donut.summon_for_drag()
 
     def _on_custom_prompt_started(self) -> None:
         """Allow user to release the trigger key immediately once Custom is chosen."""
@@ -847,6 +862,9 @@ class AppController(QObject):
             or self.donut.is_awaiting_custom_input
         ):
             return
+        if self.donut.is_waiting_for_drag:
+            self.donut.hide_overlay()
+            return
         if self.donut.state in (DonutState.HOVER_READY, DonutState.UNSUPPORTED):
             # Brief grace period in case trigger key and mouse button are released together on drop
             self._hover_release_grace.start(260)
@@ -855,6 +873,9 @@ class AppController(QObject):
             self.donut.dismiss_animated()
 
     def _hide_if_not_active(self) -> None:
+        if self.donut.is_waiting_for_drag:
+            self.donut.hide_overlay()
+            return
         if (
             not self.donut.is_manual_pinned
             and not self.donut.is_awaiting_custom_input

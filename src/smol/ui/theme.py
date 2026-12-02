@@ -7,6 +7,25 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QColor, QGuiApplication, QPalette
 from PyQt5.QtWidgets import QApplication, QWidget
 
+try:
+    from PyQt5 import sip as _qt_sip  # type: ignore
+except Exception:
+    try:
+        import sip as _qt_sip  # type: ignore
+    except Exception:
+        _qt_sip = None
+
+
+def _is_qt_deleted(obj: object) -> bool:
+    if obj is None:
+        return True
+    if _qt_sip is not None:
+        try:
+            return bool(_qt_sip.isdeleted(obj))
+        except Exception:
+            return False
+    return False
+
 
 ACCENT_PRESETS: List[Tuple[str, str, str, str]] = [
     ("indigo", "Indigo", "#5558ee", "#4f46e5"),
@@ -848,7 +867,7 @@ QMessageBox QLabel {{
 
 def refresh_widget_tree_theme(widget: QWidget, palette: ThemePalette) -> None:
     """Recursively invoke refresh_theme(palette) on widgets that implement it."""
-    if widget is None:
+    if _is_qt_deleted(widget):
         return
     hook = getattr(widget, "refresh_theme", None)
     if callable(hook):
@@ -856,7 +875,13 @@ def refresh_widget_tree_theme(widget: QWidget, palette: ThemePalette) -> None:
             hook(palette)
         except Exception:
             pass
-    for child in widget.findChildren(QWidget):
+    try:
+        children = widget.findChildren(QWidget)
+    except RuntimeError:
+        return
+    for child in children:
+        if _is_qt_deleted(child):
+            continue
         child_hook = getattr(child, "refresh_theme", None)
         if callable(child_hook):
             try:
@@ -879,6 +904,7 @@ def apply_app_theme(
             app.setPalette(build_qpalette(configured_theme, accent_color=accent_color))
             app.setStyleSheet(qss)
             app.setProperty("_smol_theme_key", theme_key)
-        for top in app.topLevelWidgets():
-            refresh_widget_tree_theme(top, palette)
+        for top in list(app.topLevelWidgets()):
+            if not _is_qt_deleted(top):
+                refresh_widget_tree_theme(top, palette)
     return palette

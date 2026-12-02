@@ -378,6 +378,8 @@ class DonutOverlay(QWidget):
 
         self._state: DonutState = DonutState.IDLE
         self._manual_pinned = False
+        self._waiting_for_drag = False
+        self._painter_appear_fade = False
         self._drag_active = False
         self._awaiting_custom_input = False
         self._progress: float = 0.0
@@ -479,6 +481,10 @@ class DonutOverlay(QWidget):
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self._on_outcome_timer_expired)
 
+        self._empty_drag_timer = QTimer(self)
+        self._empty_drag_timer.setSingleShot(True)
+        self._empty_drag_timer.timeout.connect(self._on_empty_drag_timeout)
+
     @pyqtProperty(float)
     def actionProgress(self) -> float:
         return self._action_progress
@@ -530,7 +536,8 @@ class DonutOverlay(QWidget):
     def appearProgress(self, value: float) -> None:
         self._appear_progress = max(0.0, float(value))
         self._scale_current = 0.72 + (0.28 * self._appear_progress)
-        self._set_overlay_opacity(max(0.0, min(1.0, self._appear_progress * 1.25)))
+        if not self._painter_appear_fade:
+            self._set_overlay_opacity(max(0.0, min(1.0, self._appear_progress * 1.25)))
         self.update()
 
     @pyqtProperty(float)
@@ -634,6 +641,16 @@ class DonutOverlay(QWidget):
     @property
     def is_manual_pinned(self) -> bool:
         return self._manual_pinned
+
+    @property
+    def is_waiting_for_drag(self) -> bool:
+        """Return True while an invisible drop-catcher is awaiting an actual OS file drag."""
+        return self._waiting_for_drag
+
+    @property
+    def is_overlay_visible(self) -> bool:
+        """Return True only when the donut UI itself is visibly shown to the user."""
+        return self.isVisible() and not self._waiting_for_drag and self._state != DonutState.IDLE
 
     @property
     def is_drag_active(self) -> bool:
@@ -1002,8 +1019,9 @@ class DonutOverlay(QWidget):
         self._animate_radial(False)
         self._update_hit_mask()
 
-    def _start_appear_animation(self) -> None:
+    def _start_appear_animation(self, painter_only: bool = False) -> None:
         self._dismissing = False
+        self._painter_appear_fade = bool(painter_only)
         self._dismiss_anim.stop()
         self._appear_anim.stop()
         curve = QEasingCurve(QEasingCurve.OutBack)
@@ -1011,8 +1029,13 @@ class DonutOverlay(QWidget):
         self._appear_anim.setEasingCurve(curve)
         self._appear_anim.setStartValue(0.0)
         self._appear_anim.setEndValue(1.0)
-        self._set_overlay_opacity(0.0)
+        self._set_overlay_opacity(1.0 if painter_only else 0.0)
         self._appear_anim.start()
+
+    def _on_empty_drag_timeout(self) -> None:
+        """Close the invisible drop-catcher if a drag release event was missed."""
+        if self._waiting_for_drag and self._state == DonutState.IDLE:
+            self.hide_overlay()
 
     def _on_outcome_timer_expired(self) -> None:
         if self._manual_pinned and self._state in (
@@ -1074,13 +1097,81 @@ class DonutOverlay(QWidget):
             self._dismissing = False
             self.hide_overlay()
 
+    def summon_for_drag(self) -> None:
+        """Arm an invisible, non-activating drop-catcher at the cursor until real files enter.
+
+        Matching Filee's drag-mode window lifecycle: an empty Ctrl+drag (rubber-band selection,
+        text selection, canvas pan) never pops up any visible donut, radial petals, or action wings.
+        The donut only reveals itself when dragEnterEvent delivers actual local file paths.
+        """
+        if self._state == DonutState.COMPRESSING:
+            self.raise_()
+            return
+        if self._waiting_for_drag and self.isVisible():
+            return
+        was_visually_shown = (
+            self.isVisible() and not self._waiting_for_drag and self._state != DonutState.IDLE
+        )
+        self._dismissing = False
+        self._dismiss_anim.stop()
+        self._appear_anim.stop()
+        self._hide_timer.stop()
+        self._empty_drag_timer.stop()
+        self._radial_anim.stop()
+        self._branch_anim.stop()
+        self._action_anim.stop()
+        self._anim_timer.stop()
+        self._manual_pinned = False
+        self._waiting_for_drag = True
+        self._painter_appear_fade = False
+        self._drag_active = False
+        self._awaiting_custom_input = False
+        self._hover_count = 0
+        self._progress = 0.0
+        self._radial_progress = 0.0
+        self._branch_progress = 0.0
+        self._action_progress = 0.0
+        self._branch_open = False
+        self._hovered_segment_index = None
+        self._hovered_branch_index = None
+        self._hovered_action_index = None
+        self._center_cancel_hovered = False
+        self._center_cancel_weight = 0.0
+        self._action_hover_weights = [0.0] * len(self._action_wings)
+        self._clear_reposition_state()
+        self._clear_core_drag_state()
+        self._state = DonutState.IDLE
+        self._scale_current = 0.72
+        self._scale_target = 1.0
+        self._status_title = "SMOL"
+        self._status_subtitle = "Drop file"
+        self._core_offset_x = 0.0
+        self._core_offset_y = 0.0
+        self._snap_to_cursor(initial=True)
+        self._set_overlay_opacity(1.0)
+        self._update_hit_mask(force=True)
+        self.show()
+        self.raise_()
+        self.update()
+        self._empty_drag_timer.start(10000)
+        if was_visually_shown:
+            self.visibility_changed.emit(False)
+
     def summon(self, manual_pinned: bool = False) -> None:
         """Show the donut anchored at the cursor (or placed spot when pinned)."""
         if self._state == DonutState.COMPRESSING:
             self.raise_()
             return
-        was_visible = self.isVisible() and not self._dismissing
+        was_visible = (
+            self.isVisible()
+            and not self._dismissing
+            and not self._waiting_for_drag
+            and self._state != DonutState.IDLE
+        )
         self._dismissing = False
+        self._waiting_for_drag = False
+        self._painter_appear_fade = False
+        self._empty_drag_timer.stop()
         self._dismiss_anim.stop()
         self._hide_timer.stop()
         self._manual_pinned = manual_pinned
@@ -1147,8 +1238,13 @@ class DonutOverlay(QWidget):
 
     def set_compressing(self, progress: int = 0, label: Optional[str] = None) -> None:
         """Transition donut into compressing progress ring state."""
-        was_visible = self.isVisible()
+        was_visible = (
+            self.isVisible() and not self._waiting_for_drag and self._state != DonutState.IDLE
+        )
         self._dismissing = False
+        self._waiting_for_drag = False
+        self._painter_appear_fade = False
+        self._empty_drag_timer.stop()
         self._dismiss_anim.stop()
         self._appear_anim.stop()
         self._set_overlay_opacity(1.0)
@@ -1205,8 +1301,13 @@ class DonutOverlay(QWidget):
         auto_hide_ms: int = 1600,
     ) -> None:
         """Display final success, warning, or error state and auto-hide (or return if pinned)."""
-        was_visible = self.isVisible()
+        was_visible = (
+            self.isVisible() and not self._waiting_for_drag and self._state != DonutState.IDLE
+        )
         self._dismissing = False
+        self._waiting_for_drag = False
+        self._painter_appear_fade = False
+        self._empty_drag_timer.stop()
         self._dismiss_anim.stop()
         self._appear_anim.stop()
         self._set_overlay_opacity(1.0)
@@ -1259,8 +1360,14 @@ class DonutOverlay(QWidget):
 
     def hide_overlay(self) -> None:
         """Hide donut immediately and stop all animation timers so idle CPU stays at zero."""
-        was_visible = self.isVisible() or self._state != DonutState.IDLE
+        was_visible = (
+            (self.isVisible() and not self._waiting_for_drag)
+            or self._state != DonutState.IDLE
+        )
         self._dismissing = False
+        self._waiting_for_drag = False
+        self._painter_appear_fade = False
+        self._empty_drag_timer.stop()
         self._hide_timer.stop()
         self._appear_anim.stop()
         self._dismiss_anim.stop()
@@ -1711,6 +1818,29 @@ class DonutOverlay(QWidget):
         if self._embedded:
             return
         if self._state == DonutState.IDLE:
+            if self._waiting_for_drag:
+                catcher_r = int(math.ceil(max(self._core_mask_radius_px(), 120.0 * self._size_scale)))
+                cx, cy = self._core_center()
+                sig = (
+                    "waiting",
+                    round(self._size_scale, 2),
+                    int(round(cx)),
+                    int(round(cy)),
+                    catcher_r,
+                )
+                if not force and sig == self._last_mask_signature:
+                    return
+                self._last_mask_signature = sig
+                self.setMask(
+                    QRegion(
+                        int(round(cx - catcher_r)),
+                        int(round(cy - catcher_r)),
+                        catcher_r * 2,
+                        catcher_r * 2,
+                        QRegion.Ellipse,
+                    )
+                )
+                return
             if self._last_mask_signature is not None or force:
                 self._last_mask_signature = None
                 self.clearMask()
@@ -2039,10 +2169,17 @@ class DonutOverlay(QWidget):
         accepted = dlg.exec_() == QDialog.Accepted
         self._custom_dialog = None
         self._awaiting_custom_input = False
+        val = dlg.selected_value()
+        unit = dlg.selected_unit()
+        try:
+            dlg.close()
+            dlg.deleteLater()
+        except Exception:
+            pass
         if accepted:
             self.apply_custom_target_input(
-                dlg.selected_value(),
-                dlg.selected_unit(),
+                val,
+                unit,
                 paths=pending_paths,
             )
         else:
@@ -2089,6 +2226,9 @@ class DonutOverlay(QWidget):
         return False
 
     def mouseMoveEvent(self, event) -> None:
+        if self._waiting_for_drag:
+            event.ignore()
+            return
         if self._repositioning:
             gpos = event.globalPos()
             self._move_for_reposition(gpos.x(), gpos.y())
@@ -2383,6 +2523,9 @@ class DonutOverlay(QWidget):
             self._last_left_release_pos = global_pos or QCursor.pos()
 
     def mouseDoubleClickEvent(self, event) -> None:
+        if self._waiting_for_drag:
+            event.ignore()
+            return
         if self._repositioning and event.button() == Qt.LeftButton:
             event.accept()
             return
@@ -2397,6 +2540,10 @@ class DonutOverlay(QWidget):
         super().mouseDoubleClickEvent(event)
 
     def mousePressEvent(self, event) -> None:
+        if self._waiting_for_drag:
+            self.hide_overlay()
+            event.ignore()
+            return
         if self._repositioning and event.button() == Qt.LeftButton:
             if self._reposition_center_offset is None:
                 offset = self._compute_center_offset(event.globalPos())
@@ -2444,6 +2591,9 @@ class DonutOverlay(QWidget):
         super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
+        if self._waiting_for_drag:
+            event.ignore()
+            return
         if self._repositioning and event.button() == Qt.LeftButton:
             self._finish_reposition()
             event.accept()
@@ -2495,6 +2645,15 @@ class DonutOverlay(QWidget):
             event.ignore()
             return
 
+        revealed_from_wait = self._waiting_for_drag
+        if revealed_from_wait:
+            self._empty_drag_timer.stop()
+            self._waiting_for_drag = False
+            self._scale_current = 0.72
+            self._last_tick_time = time.monotonic()
+            if not self._anim_timer.isActive():
+                self._anim_timer.start()
+
         self._dismissing = False
         self._dismiss_anim.stop()
         self._set_overlay_opacity(1.0)
@@ -2506,6 +2665,9 @@ class DonutOverlay(QWidget):
 
         if not any(is_supported_drop_path(p) for p in paths):
             self._enter_unsupported_hover(len(paths))
+            if revealed_from_wait:
+                self._start_appear_animation(painter_only=True)
+                self.visibility_changed.emit(True)
             event.acceptProposedAction()
             return
 
@@ -2536,6 +2698,9 @@ class DonutOverlay(QWidget):
         pos = event.pos()
         self.select_segment_at(pos.x(), pos.y())
         self._refresh_hover_labels()
+        if revealed_from_wait:
+            self._start_appear_animation(painter_only=True)
+            self.visibility_changed.emit(True)
         event.acceptProposedAction()
         self.update()
 
@@ -3312,9 +3477,19 @@ class DonutOverlay(QWidget):
         """Render the complete donut, optional size/action wings, and inner status text."""
         s = self._size_scale
 
+        # Invisible drop-catcher mode: only alpha=1 hit surface is painted so OS dragEnterEvent
+        # can reach the window without displaying any donut core, petals, or wings.
+        if self._waiting_for_drag:
+            if include_hit_backing:
+                catcher_r = max(self._core_mask_radius_px(), 120.0 * s)
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QColor(0, 0, 0, 1))
+                painter.drawEllipse(QPointF(cx, cy), catcher_r, catcher_r)
+            return
+
         # Subtle alpha=1 backing only over active/visible petals when drag-expanded
         # (never over empty outer space when collapsed).
-        if include_hit_backing and self._state in (DonutState.SUMMONED, DonutState.HOVER_READY):
+        if include_hit_backing and self._state in (DonutState.SUMMONED, DonutState.HOVER_READY, DonutState.UNSUPPORTED):
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(0, 0, 0, 1))
             if self._drag_active or self._radial_progress > 0.03:
@@ -3361,6 +3536,12 @@ class DonutOverlay(QWidget):
             else:
                 mask_r = self._core_mask_radius_px()
                 painter.drawEllipse(QPointF(cx, cy), mask_r, mask_r)
+
+        fade_saved = False
+        if self._painter_appear_fade and self._appear_anim.state() == QPropertyAnimation.Running:
+            painter.save()
+            painter.setOpacity(max(0.0, min(1.0, self._appear_progress * 1.25)))
+            fade_saved = True
 
         # Draw outer radial petals / action wings first so center ring overlaps cleanly
         self._paint_radial_petals(painter, cx, cy)
@@ -3542,6 +3723,8 @@ class DonutOverlay(QWidget):
                 painter.setFont(layout.sub_font)
                 painter.setPen(QColor(text_color.red(), text_color.green(), text_color.blue(), 195))
                 painter.drawText(layout.sub_rect, layout.sub_flags, self._status_subtitle)
+        if fade_saved:
+            painter.restore()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
