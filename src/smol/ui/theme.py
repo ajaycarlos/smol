@@ -873,8 +873,12 @@ def apply_app_theme(
     """Apply synchronized QPalette and QSS to QApplication and refresh themed widgets."""
     palette = get_theme_palette(configured_theme, accent_color=accent_color)
     if app is not None:
-        app.setPalette(build_qpalette(configured_theme, accent_color=accent_color))
-        app.setStyleSheet(build_stylesheet(configured_theme, accent_color=accent_color))
+        qss = build_stylesheet(configured_theme, accent_color=accent_color)
+        theme_key = f"{palette.mode}|{palette.accent}"
+        if app.property("_smol_theme_key") != theme_key or app.styleSheet() != qss:
+            app.setPalette(build_qpalette(configured_theme, accent_color=accent_color))
+            app.setStyleSheet(qss)
+            app.setProperty("_smol_theme_key", theme_key)
         for top in app.topLevelWidgets():
             refresh_widget_tree_theme(top, palette)
     return palette

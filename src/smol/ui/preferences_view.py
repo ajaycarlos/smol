@@ -290,7 +290,9 @@ class DonutPreviewCanvas(QWidget):
         self._placement = placement if placement in ("center", "edge", "corner") else "center"
         self._wing_kind = wing_kind if wing_kind in ("size", "actions") else "size"
         self._palette: ThemePalette = get_theme_palette()
-        self._renderer = DonutOverlay(size_scale=self._size_scale)
+        self._renderer = DonutOverlay(size_scale=self._size_scale, embedded=True, parent=self)
+        self._renderer.hide()
+        self._renderer.set_enable_sounds(False)
         if custom_target:
             self._renderer.set_custom_target(
                 custom_target.get("target_bytes"),

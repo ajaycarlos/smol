@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw
-from PyQt5.QtCore import QEvent, QEventLoop, QMimeData, QPoint, QPointF, QRectF, QTimer, Qt, QUrl
+from PyQt5.QtCore import QCoreApplication, QEvent, QEventLoop, QMimeData, QPoint, QPointF, QRectF, QTimer, Qt, QUrl
 from PyQt5.QtGui import (
     QCursor,
     QDragEnterEvent,
@@ -92,6 +92,8 @@ class TestUIAndPlatform(unittest.TestCase):
         self.root = Path(self._tmp.name)
 
     def tearDown(self) -> None:
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.app.processEvents()
         self._tmp.cleanup()
 
     def _register_controller_cleanup(self, controller: AppController) -> None:
@@ -99,10 +101,12 @@ class TestUIAndPlatform(unittest.TestCase):
 
         def _cleanup() -> None:
             controller.stop()
+            self.app.processEvents()
             controller.main_window.close()
             controller.main_window.deleteLater()
             controller.donut.close()
             controller.donut.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
             self.app.processEvents()
 
         self.addCleanup(_cleanup)

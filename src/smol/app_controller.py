@@ -948,6 +948,8 @@ class AppController(QObject):
             self._worker.request_cancel()
 
     def _on_job_progress(self, index: int, progress: int) -> None:
+        if self._stopping:
+            return
         if 0 <= index < len(self._active_jobs):
             self._active_jobs[index].progress = progress
         self.main_window.queue_view.update_job_progress(index, progress)
@@ -957,12 +959,16 @@ class AppController(QObject):
             self.donut.set_compressing(avg)
 
     def _on_job_finished(self, index: int, job: CompressionJob) -> None:
+        if self._stopping:
+            return
         if 0 <= index < len(self._active_jobs):
             self._active_jobs[index] = job
         self.main_window.queue_view.update_job(index, job)
 
     def _on_batch_finished(self, jobs: List[CompressionJob]) -> None:
         self._worker = None
+        if self._stopping:
+            return
 
         # Execute quick-action modifier options (copy to clipboard, safe replace original)
         for job in jobs:

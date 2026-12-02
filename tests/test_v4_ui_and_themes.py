@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from PyQt5.QtCore import QEvent, QMimeData, QPoint, Qt, QUrl
+from PyQt5.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, Qt, QUrl
 from PyQt5.QtGui import QColor, QDragEnterEvent, QDropEvent, QPalette
 from PyQt5.QtWidgets import QApplication
 
@@ -85,6 +85,8 @@ class TestV4UIAndThemes(unittest.TestCase):
         self.root = Path(self._tmp.name)
 
     def tearDown(self) -> None:
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.app.processEvents()
         self._tmp.cleanup()
 
     def _register_controller_cleanup(self, controller: AppController) -> None:
@@ -92,10 +94,12 @@ class TestV4UIAndThemes(unittest.TestCase):
 
         def _cleanup() -> None:
             controller.stop()
+            self.app.processEvents()
             controller.main_window.close()
             controller.main_window.deleteLater()
             controller.donut.close()
             controller.donut.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
             self.app.processEvents()
 
         self.addCleanup(_cleanup)
@@ -291,6 +295,7 @@ class TestV4UIAndThemes(unittest.TestCase):
         controller.start(show_window=False)
 
         card = controller.main_window.home_drop_card
+        controller.main_window.files_dropped.disconnect(controller.enqueue_files)
         dropped = []
         card.files_dropped.connect(lambda paths: dropped.extend(paths))
 
@@ -311,8 +316,7 @@ class TestV4UIAndThemes(unittest.TestCase):
         self.assertTrue(good_enter.isAccepted())
 
         good_drop = QDropEvent(QPoint(20, 20), Qt.CopyAction, good_mime, Qt.LeftButton, Qt.NoModifier)
-        with patch.object(controller, "enqueue_files"):
-            card.dropEvent(good_drop)
+        card.dropEvent(good_drop)
         self.assertTrue(good_drop.isAccepted())
         self.assertEqual(dropped, [good_png])
 
