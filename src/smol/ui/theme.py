@@ -865,29 +865,31 @@ QMessageBox QLabel {{
 """
 
 
+def _invoke_refresh_theme(obj: QWidget, palette: ThemePalette) -> None:
+    """Invoke class-defined refresh_theme(palette) without probing Qt dynamic attrs."""
+    if _is_qt_deleted(obj):
+        return
+    # Inspect the Python class rather than the QWidget instance so PyQt5 never
+    # calls C++ QObject.__getattr__/metaObject() on transient built-in widgets.
+    if not callable(getattr(type(obj), "refresh_theme", None)):
+        return
+    try:
+        obj.refresh_theme(palette)  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+
 def refresh_widget_tree_theme(widget: QWidget, palette: ThemePalette) -> None:
     """Recursively invoke refresh_theme(palette) on widgets that implement it."""
     if _is_qt_deleted(widget):
         return
-    hook = getattr(widget, "refresh_theme", None)
-    if callable(hook):
-        try:
-            hook(palette)
-        except Exception:
-            pass
+    _invoke_refresh_theme(widget, palette)
     try:
         children = widget.findChildren(QWidget)
     except RuntimeError:
         return
     for child in children:
-        if _is_qt_deleted(child):
-            continue
-        child_hook = getattr(child, "refresh_theme", None)
-        if callable(child_hook):
-            try:
-                child_hook(palette)
-            except Exception:
-                pass
+        _invoke_refresh_theme(child, palette)
 
 
 def apply_app_theme(

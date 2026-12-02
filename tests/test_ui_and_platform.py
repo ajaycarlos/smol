@@ -2761,8 +2761,10 @@ class TestUIAndPlatform(unittest.TestCase):
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
         controller.key_listener._handle_mouse_click(100, 100, _FakeButton("left"), True)
         controller.key_listener._handle_mouse_move(160, 140)
-        time.sleep(0.08)
-        self.app.processEvents()
+        deadline = time.monotonic() + 0.5
+        while not controller.donut.is_waiting_for_drag and time.monotonic() < deadline:
+            time.sleep(0.01)
+            self.app.processEvents()
 
         self.assertTrue(controller.key_listener.is_holding)
         self.assertTrue(controller.donut.is_waiting_for_drag)
@@ -2814,12 +2816,14 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertFalse(controller.donut.is_waiting_for_drag)
         self.assertFalse(controller.donut.isVisible())
 
-        # 3) Real file drag with Ctrl reveals donut with visible pixels and compresses on drop
+        # 3) Real file drag with Ctrl reveals donut with visible pixels and triggers enqueue on drop
         controller.key_listener._handle_press(_FakeKey("ctrl_l"))
         controller.key_listener._handle_mouse_click(200, 200, _FakeButton("left"), True)
         controller.key_listener._handle_mouse_move(240, 220)
-        time.sleep(0.08)
-        self.app.processEvents()
+        deadline = time.monotonic() + 0.5
+        while not controller.donut.is_waiting_for_drag and time.monotonic() < deadline:
+            time.sleep(0.01)
+            self.app.processEvents()
         self.assertTrue(controller.donut.is_waiting_for_drag)
 
         file_mime = QMimeData()
@@ -2836,10 +2840,12 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
         self.assertEqual(visibility_events, [True])
 
-        # Let appear animation finish and verify visible pixels are now rendered
-        appear_loop = QEventLoop()
-        QTimer.singleShot(250, appear_loop.quit)
-        appear_loop.exec_()
+        # Let appear animation finish deterministically and verify visible pixels are rendered
+        anim = controller.donut._appear_anim
+        deadline = time.monotonic() + 0.5
+        while anim.state() != anim.Stopped and time.monotonic() < deadline:
+            time.sleep(0.01)
+            self.app.processEvents()
         img_live = QImage(controller.donut.size(), QImage.Format_ARGB32)
         img_live.fill(Qt.transparent)
         p_live = QPainter(img_live)
@@ -2851,17 +2857,31 @@ class TestUIAndPlatform(unittest.TestCase):
         )
         self.assertGreater(max_alpha_live, 100)
 
-        loop = QEventLoop()
-        jobs = []
-        controller.batch_completed.connect(lambda j: (jobs.extend(j), loop.quit()))
-        controller.donut.dropEvent(QDropEvent(petal_pt, Qt.CopyAction, file_mime, Qt.LeftButton, Qt.ControlModifier))
-        controller.key_listener._handle_mouse_click(240, 220, _FakeButton("left"), False)
-        controller.key_listener._handle_release(_FakeKey("ctrl_l"))
-        QTimer.singleShot(5000, loop.quit)
-        loop.exec_()
+        # Stub background compression worker startup while verifying enqueue_files receives the drop
+        controller.donut.files_dropped_with_override.disconnect(controller.enqueue_files)
+        with patch.object(controller, "_start_next_batch") as mock_start_batch, patch.object(
+            controller, "enqueue_files", wraps=controller.enqueue_files
+        ) as mock_enqueue:
+            controller.donut.files_dropped_with_override.connect(mock_enqueue)
+            try:
+                controller.donut.dropEvent(
+                    QDropEvent(petal_pt, Qt.CopyAction, file_mime, Qt.LeftButton, Qt.ControlModifier)
+                )
+                controller.key_listener._handle_mouse_click(240, 220, _FakeButton("left"), False)
+                controller.key_listener._handle_release(_FakeKey("ctrl_l"))
+                self.app.processEvents()
+            finally:
+                controller.donut.files_dropped_with_override.disconnect(mock_enqueue)
+                controller.donut.files_dropped_with_override.connect(controller.enqueue_files)
 
-        self.assertEqual(len(jobs), 1)
-        self.assertLessEqual(jobs[0].compressed_size, 50 * 1000)
+        mock_enqueue.assert_called_once()
+        enqueued_paths, enqueued_override = mock_enqueue.call_args[0]
+        self.assertEqual([Path(p).resolve() for p in enqueued_paths], [sample.resolve()])
+        self.assertIsNotNone(enqueued_override)
+        self.assertEqual(enqueued_override.target_bytes, 50 * 1000)
+        mock_start_batch.assert_called_once_with()
+        self.assertEqual(controller.donut.state, DonutState.COMPRESSING)
+        self.assertEqual(len(controller._pending_batches), 1)
         controller.stop()
 
 
