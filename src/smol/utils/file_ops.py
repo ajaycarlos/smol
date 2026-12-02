@@ -13,7 +13,9 @@ import subprocess
 import sys
 import tempfile
 import threading
-from typing import Optional, Set
+from typing import List, Optional, Set
+
+from smol.utils.binary_resolver import get_clean_subprocess_env
 
 
 class TempFileManager:
@@ -180,7 +182,10 @@ def atomic_commit_file(temp_path: Path, dest_path: Path) -> Path:
 
 def reveal_in_file_manager(path: Path) -> bool:
     """Open the containing folder (and highlight file where supported)."""
-    target = path.resolve()
+    try:
+        target = Path(path).expanduser().resolve()
+    except OSError:
+        target = Path(path)
     folder = target if target.is_dir() else target.parent
     if not folder.exists():
         return False
@@ -188,17 +193,68 @@ def reveal_in_file_manager(path: Path) -> bool:
     try:
         if sys.platform == "win32":
             if target.is_file():
-                subprocess.Popen(["explorer", "/select,", str(target)])
-            else:
-                os.startfile(str(folder))  # type: ignore[attr-defined]
+                try:
+                    subprocess.Popen(["explorer.exe", "/select,", os.path.normpath(str(target))])
+                    return True
+                except Exception:
+                    pass
+            os.startfile(os.path.normpath(str(folder)))  # type: ignore[attr-defined]
             return True
         if sys.platform == "darwin":
-            if target.is_file():
-                subprocess.Popen(["open", "-R", str(target)])
-            else:
-                subprocess.Popen(["open", str(folder)])
+            cmd: List[str] = ["open", "-R", str(target)] if target.is_file() else ["open", str(folder)]
+            subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
             return True
-        subprocess.Popen(["xdg-open", str(folder)])
+
+        env = get_clean_subprocess_env()
+        if target.is_file() and shutil.which("gdbus"):
+            try:
+                uri = target.as_uri()
+                proc = subprocess.run(
+                    [
+                        "gdbus",
+                        "call",
+                        "--session",
+                        "--dest",
+                        "org.freedesktop.FileManager1",
+                        "--object-path",
+                        "/org/freedesktop/FileManager1",
+                        "--method",
+                        "org.freedesktop.FileManager1.ShowItems",
+                        f"['{uri}']",
+                        "",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=1.5,
+                    env=env,
+                )
+                if proc.returncode == 0:
+                    return True
+            except Exception:
+                pass
+
+        opener_cmd: Optional[List[str]] = None
+        if shutil.which("xdg-open"):
+            opener_cmd = ["xdg-open", str(folder)]
+        elif shutil.which("gio"):
+            opener_cmd = ["gio", "open", str(folder)]
+        if opener_cmd is None:
+            return False
+
+        subprocess.Popen(
+            opener_cmd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
         return True
     except Exception:
         return False
@@ -206,16 +262,84 @@ def reveal_in_file_manager(path: Path) -> bool:
 
 def open_file_default(path: Path) -> bool:
     """Open a file with the system's default application."""
-    if not path.exists():
+    try:
+        target = Path(path).expanduser().resolve()
+    except OSError:
+        target = Path(path)
+    if not target.exists():
         return False
     try:
         if sys.platform == "win32":
-            os.startfile(str(path))  # type: ignore[attr-defined]
+            os.startfile(os.path.normpath(str(target)))  # type: ignore[attr-defined]
             return True
         if sys.platform == "darwin":
-            subprocess.Popen(["open", str(path)])
+            subprocess.Popen(
+                ["open", str(target)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
             return True
-        subprocess.Popen(["xdg-open", str(path)])
+
+        env = get_clean_subprocess_env()
+        opener_cmd: Optional[List[str]] = None
+        if shutil.which("xdg-open"):
+            opener_cmd = ["xdg-open", str(target)]
+        elif shutil.which("gio"):
+            opener_cmd = ["gio", "open", str(target)]
+        if opener_cmd is None:
+            return False
+
+        subprocess.Popen(
+            opener_cmd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
         return True
+    except Exception:
+        return False
+
+
+def open_url_external(url: str) -> bool:
+    """Open an http(s) URL in the user's default browser cleanly."""
+    clean_url = str(url or "").strip()
+    if not clean_url:
+        return False
+    if sys.platform not in ("win32", "darwin"):
+        try:
+            env = get_clean_subprocess_env()
+            opener_cmd: Optional[List[str]] = None
+            if shutil.which("xdg-open"):
+                opener_cmd = ["xdg-open", clean_url]
+            elif shutil.which("gio"):
+                opener_cmd = ["gio", "open", clean_url]
+            if opener_cmd is not None:
+                subprocess.Popen(
+                    opener_cmd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                return True
+        except Exception:
+            pass
+    try:
+        from PyQt5.QtCore import QUrl
+        from PyQt5.QtGui import QDesktopServices
+
+        if QDesktopServices.openUrl(QUrl(clean_url)):
+            return True
+    except Exception:
+        pass
+    try:
+        import webbrowser
+
+        return bool(webbrowser.open(clean_url))
     except Exception:
         return False

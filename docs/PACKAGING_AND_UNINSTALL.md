@@ -8,7 +8,7 @@ This guide covers building end-user installers for **Windows (7 SP1, 10, 11)** a
 
 Pre-built installers for every release are published at:
 
-> **[https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest)**
+> **[https://github.com/ajaycarlos/smol/releases/latest](https://github.com/ajaycarlos/smol/releases/latest)**
 
 | File | Platform | How to Use |
 | --- | --- | --- |
@@ -20,8 +20,8 @@ Pre-built installers for every release are published at:
 
 **Automated Release Publishing**: Push a Git tag matching `v*` to trigger the GitHub Actions release workflow:
 ```bash
-git tag v4.5.0
-git push origin v4.5.0
+git tag v5.0.0
+git push origin v5.0.0
 ```
 
 ---

@@ -258,8 +258,8 @@ def sanitize_config(data: Dict[str, Any]) -> Dict[str, Any]:
     merged["show_notifications"] = bool(merged.get("show_notifications", True))
     merged["enable_sounds"] = bool(merged.get("enable_sounds", True))
     merged["launch_on_login"] = bool(merged.get("launch_on_login", False))
-    close_behav = str(merged.get("close_behavior", "tray")).lower()
-    merged["close_behavior"] = close_behav if close_behav in CLOSE_BEHAVIORS else "tray"
+    close_behav = str(merged.get("close_behavior", "ask")).lower()
+    merged["close_behavior"] = close_behav if close_behav in CLOSE_BEHAVIORS else "ask"
     merged["keep_history"] = bool(merged.get("keep_history", True))
     try:
         hist_lim = int(merged.get("history_limit", 100))

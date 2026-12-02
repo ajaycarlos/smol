@@ -480,10 +480,10 @@ class PreferencesView(QDialog):
 
         tabs.addTab(self.image_tab, "Images")
         tabs.addTab(self.pdf_tab, "PDFs")
-        tabs.addTab(self.document_tab, "Docs & ZIP")
-        tabs.addTab(self.media_tab, "Audio & Video")
-        tabs.addTab(self.donut_tab, "Donut & Preview")
-        tabs.addTab(self.general_tab, "General & Hotkey")
+        tabs.addTab(self.document_tab, "Docs && ZIP")
+        tabs.addTab(self.media_tab, "Audio && Video")
+        tabs.addTab(self.donut_tab, "Donut && Preview")
+        tabs.addTab(self.general_tab, "General && Hotkey")
         root.addWidget(tabs)
 
         footer = QHBoxLayout()

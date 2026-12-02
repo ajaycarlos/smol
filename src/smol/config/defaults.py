@@ -106,7 +106,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "show_notifications": True,
     "enable_sounds": True,
     "launch_on_login": False,
-    "close_behavior": "tray",  # "tray", "ask", "quit"
+    "close_behavior": "ask",  # "tray", "ask", "quit"
     "keep_history": True,
     "history_limit": 100,
     "watch_folder_enabled": False,

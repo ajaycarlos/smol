@@ -443,6 +443,10 @@ QFrame#StepPill, QFrame#FormatTile {{
     border-radius: 10px;
 }}
 
+QWidget#ScrollContent, QWidget#ScrollViewport {{
+    background-color: transparent;
+}}
+
 QPushButton#NavButton {{
     background-color: transparent;
     border: 1px solid transparent;
@@ -465,11 +469,17 @@ QPushButton#NavButton:checked {{
     font-weight: 600;
 }}
 
+QPushButton#NavButton:checked:hover {{
+    background-color: {p.accent_soft};
+    border: 1px solid {p.accent};
+    color: {p.text_primary};
+}}
+
 QPushButton#SidebarFooterBtn {{
     background-color: {p.card_bg};
     border: 1px solid {p.border};
     border-radius: 7px;
-    padding: 5px 10px;
+    padding: 6px 10px;
     color: {p.text_secondary};
     font-size: 12px;
     font-weight: 500;
@@ -527,6 +537,19 @@ QPushButton#PrimaryButton:hover {{
     color: {p.text_on_accent};
 }}
 
+QPushButton#PrimaryButton:pressed, QPushButton#PrimaryButton:checked {{
+    background-color: {p.accent_hover};
+    border-color: {p.accent_border};
+    color: {p.text_on_accent};
+    font-weight: 600;
+}}
+
+QPushButton#PrimaryButton:checked:hover {{
+    background-color: {p.accent};
+    border-color: {p.accent_border};
+    color: {p.text_on_accent};
+}}
+
 QPushButton#PrimaryButton:disabled {{
     background-color: {p.border};
     border-color: {p.border};
@@ -536,7 +559,7 @@ QPushButton#PrimaryButton:disabled {{
 QPushButton#GhostButton {{
     background-color: transparent;
     border: 1px solid transparent;
-    color: {p.text_muted};
+    color: {p.text_secondary};
     padding: 5px 10px;
 }}
 
@@ -562,18 +585,25 @@ QPushButton#ChipButton {{
 QPushButton#ChipButton:hover {{
     background-color: {p.hover_bg};
     border-color: {p.accent};
+    color: {p.text_primary};
 }}
 
-QPushButton#ChipButton:checked {{
+QPushButton#ChipButton:checked, QPushButton#ChipButton:checked:hover {{
     background-color: {p.accent};
     border-color: {p.accent};
     color: {p.text_on_accent};
     font-weight: 600;
 }}
 
+QPushButton#ChipButton:disabled {{
+    background-color: {p.card_alt_bg};
+    border-color: {p.border};
+    color: {p.text_muted};
+}}
+
 QPushButton#SegmentedButton {{
     background-color: {p.card_alt_bg};
-    border: 1px solid {p.border};
+    border: 1px solid {p.border_strong};
     border-radius: 8px;
     padding: 6px 14px;
     color: {p.text_secondary};
@@ -582,14 +612,21 @@ QPushButton#SegmentedButton {{
 
 QPushButton#SegmentedButton:hover {{
     background-color: {p.hover_bg};
+    border-color: {p.accent_border};
     color: {p.text_primary};
 }}
 
-QPushButton#SegmentedButton:checked {{
+QPushButton#SegmentedButton:checked, QPushButton#SegmentedButton:checked:hover {{
     background-color: {p.accent};
     border-color: {p.accent};
     color: {p.text_on_accent};
     font-weight: 600;
+}}
+
+QPushButton#SegmentedButton:pressed {{
+    background-color: {p.accent_hover};
+    border-color: {p.accent_hover};
+    color: {p.text_on_accent};
 }}
 
 QPushButton#DangerOutlineButton {{

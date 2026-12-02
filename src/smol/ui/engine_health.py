@@ -7,7 +7,7 @@ for both Dark and Light modes.
 
 import platform
 import shutil
-from typing import Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
@@ -25,21 +25,37 @@ from smol.ui.theme import ThemePalette, get_theme_palette
 from smol.utils.binary_resolver import get_ffmpeg_info, get_ghostscript_info
 
 
-def get_recommended_install_command() -> Tuple[str, str]:
+def get_recommended_install_command(
+    missing_engines: Optional[Sequence[str]] = None,
+) -> Tuple[str, str]:
     """Return (platform_name, terminal_install_command) for missing engines."""
+    requested = {str(item).strip().lower() for item in (missing_engines or ())}
+    need_gs = (not requested) or any("ghostscript" in item or "pdf" in item for item in requested)
+    need_ff = (not requested) or any("ffmpeg" in item or "media" in item or "audio" in item or "video" in item for item in requested)
+    if not need_gs and not need_ff:
+        need_gs = True
+        need_ff = True
+
     system = platform.system().lower()
     if system == "linux":
+        apt_pkgs = " ".join(p for p, need in (("ghostscript", need_gs), ("ffmpeg", need_ff)) if need)
+        dnf_pkgs = " ".join(p for p, need in (("ghostscript", need_gs), ("ffmpeg-free", need_ff)) if need)
+        pac_pkgs = apt_pkgs
         if shutil.which("apt") or shutil.which("apt-get"):
-            return "Ubuntu / Linux Mint / Debian", "sudo apt update && sudo apt install -y ghostscript ffmpeg"
+            return "Ubuntu / Linux Mint / Debian", f"sudo apt update && sudo apt install -y {apt_pkgs}"
         if shutil.which("dnf"):
-            return "Fedora / RHEL", "sudo dnf install -y ghostscript ffmpeg-free"
+            return "Fedora / RHEL", f"sudo dnf install -y {dnf_pkgs}"
         if shutil.which("pacman"):
-            return "Arch Linux / Manjaro", "sudo pacman -S --noconfirm ghostscript ffmpeg"
-        return "Linux (Generic)", "sudo apt install ghostscript ffmpeg"
+            return "Arch Linux / Manjaro", f"sudo pacman -S --noconfirm {pac_pkgs}"
+        return "Linux (Generic)", f"sudo apt install {apt_pkgs}"
     if system == "windows":
-        return "Windows 10 / 11", "winget install Ghostscript.Ghostscript Gyan.FFmpeg"
+        win_pkgs = " ".join(
+            p for p, need in (("Ghostscript.Ghostscript", need_gs), ("Gyan.FFmpeg", need_ff)) if need
+        )
+        return "Windows 10 / 11", f"winget install {win_pkgs}"
     if system == "darwin":
-        return "macOS", "brew install ghostscript ffmpeg"
+        mac_pkgs = " ".join(p for p, need in (("ghostscript", need_gs), ("ffmpeg", need_ff)) if need)
+        return "macOS", f"brew install {mac_pkgs}"
     return "Generic", "Install ghostscript and ffmpeg from your system package manager."
 
 
@@ -51,9 +67,11 @@ class EngineQuickFixDialog(QDialog):
         engine_name: str,
         palette: Optional[ThemePalette] = None,
         parent: Optional[QWidget] = None,
+        missing_engines: Optional[Sequence[str]] = None,
     ) -> None:
         super().__init__(parent)
         self.engine_name = engine_name
+        self._missing_engines = list(missing_engines) if missing_engines else [engine_name]
         self._palette = palette or get_theme_palette()
         self.setWindowTitle(f"Install {engine_name} for SMOL")
         self.setMinimumWidth(500)
@@ -65,7 +83,7 @@ class EngineQuickFixDialog(QDialog):
         layout.setContentsMargins(20, 18, 20, 18)
         layout.setSpacing(12)
 
-        plat_name, cmd = get_recommended_install_command()
+        plat_name, cmd = get_recommended_install_command(self._missing_engines)
         self._cmd = cmd
 
         hdr = QLabel(f"Install {self.engine_name} ({plat_name})")
@@ -98,6 +116,7 @@ class EngineQuickFixDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.addStretch()
         close_btn = QPushButton("Close")
+        close_btn.setObjectName("PrimaryButton")
         close_btn.clicked.connect(self.accept)
         btn_row.addWidget(close_btn)
         layout.addLayout(btn_row)
@@ -194,7 +213,15 @@ class EngineHealthWidget(QWidget):
                 f"QPushButton {{ {self._pill_qss(p.success, p.success_bg, p.success_border)} }}"
             )
 
-    def refresh(self) -> None:
+    def missing_engines(self) -> List[str]:
+        missing: List[str] = []
+        if self._gs_missing:
+            missing.append("Ghostscript")
+        if self._ff_missing:
+            missing.append("FFmpeg")
+        return missing
+
+    def refresh(self) -> Tuple[bool, bool]:
         gs_path, _gs_ver = get_ghostscript_info()
         ff_path, _ff_ver = get_ffmpeg_info()
 
@@ -213,6 +240,7 @@ class EngineHealthWidget(QWidget):
             self._ff_missing = True
 
         self._apply_pill_styles()
+        return (not self._gs_missing, not self._ff_missing)
 
     def _on_gs_clicked(self) -> None:
         if self._gs_missing:

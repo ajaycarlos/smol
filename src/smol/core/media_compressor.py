@@ -20,7 +20,12 @@ from smol.core.models import (
     JobStatus,
     QualityPreference,
 )
-from smol.utils.binary_resolver import resolve_ffmpeg_binary, resolve_ffprobe_binary
+from smol.utils.binary_resolver import (
+    get_clean_subprocess_env,
+    get_ffmpeg_info,
+    resolve_ffmpeg_binary,
+    resolve_ffprobe_binary,
+)
 from smol.utils.file_ops import GLOBAL_TEMP_MANAGER, TempFileManager, atomic_commit_file
 from smol.utils.formatting import format_bytes
 
@@ -123,6 +128,13 @@ class MediaCompressor:
             )
             job.summary_message = job.error_message
             return job
+
+        if self._explicit_ffmpeg_path is None:
+            working_ff, _ = get_ffmpeg_info(ffmpeg_bin)
+            if working_ff is None:
+                working_ff, _ = get_ffmpeg_info()
+            if working_ff is not None:
+                ffmpeg_bin = working_ff
 
         if progress_cb:
             progress_cb(10)
@@ -419,6 +431,7 @@ class MediaCompressor:
             "stderr": subprocess.PIPE,
             "text": True,
             "timeout": 8,
+            "env": get_clean_subprocess_env(ffprobe_bin or ffmpeg_bin),
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -491,6 +504,7 @@ class MediaCompressor:
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "text": True,
+            "env": get_clean_subprocess_env(ffmpeg_bin),
         }
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)

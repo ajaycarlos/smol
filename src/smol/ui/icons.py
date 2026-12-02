@@ -153,6 +153,27 @@ def draw_vector_icon(
         painter.drawEllipse(QPointF(cx, cy), s * 0.16, s * 0.34)
         painter.drawLine(QPointF(px(0.16), cy), QPointF(px(0.84), cy))
 
+    elif name == "coffee":
+        # Minimal coffee cup + handle + steam icon
+        cup = QPainterPath()
+        cup.moveTo(px(0.20), py(0.42))
+        cup.lineTo(px(0.22), py(0.70))
+        cup.quadTo(px(0.23), py(0.82), px(0.36), py(0.82))
+        cup.lineTo(px(0.56), py(0.82))
+        cup.quadTo(px(0.69), py(0.82), px(0.70), py(0.70))
+        cup.lineTo(px(0.72), py(0.42))
+        cup.closeSubpath()
+        painter.drawPath(cup)
+
+        handle = QPainterPath()
+        handle.moveTo(px(0.71), py(0.47))
+        handle.quadTo(px(0.86), py(0.47), px(0.86), py(0.58))
+        handle.quadTo(px(0.86), py(0.69), px(0.70), py(0.69))
+        painter.drawPath(handle)
+
+        for sx in (0.36, 0.48, 0.60):
+            painter.drawLine(QPointF(px(sx), py(0.20)), QPointF(px(sx), py(0.32)))
+
     elif name == "folder":
         folder = QPainterPath()
         folder.moveTo(px(0.16), py(0.28))

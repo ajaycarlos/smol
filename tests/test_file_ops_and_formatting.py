@@ -1,14 +1,18 @@
 """Unit tests for file operations, temp file cleanup, and formatting utilities."""
 
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from smol.utils.file_ops import (
     TempFileManager,
     atomic_commit_file,
     format_size_suffix,
     generate_output_path,
+    open_file_default,
+    reveal_in_file_manager,
 )
 from smol.utils.formatting import format_bytes, format_duration_ms, format_reduction
 
@@ -104,6 +108,28 @@ class TestFileOpsAndFormatting(unittest.TestCase):
 
         self.assertEqual(format_duration_ms(450), "450 ms")
         self.assertEqual(format_duration_ms(1250), "1.25 s")
+
+    def test_open_and_reveal_use_clean_env_on_linux(self) -> None:
+        sample = self.root / "sample.png"
+        sample.write_bytes(b"\x89PNG\r\n\x1a\n")
+        if os.name != "nt":
+            with patch("smol.utils.file_ops.sys.platform", "linux"), patch(
+                "smol.utils.file_ops.shutil.which",
+                side_effect=lambda name: f"/usr/bin/{name}" if name == "xdg-open" else None,
+            ), patch("smol.utils.file_ops.subprocess.Popen") as mock_popen, patch(
+                "smol.utils.file_ops.get_clean_subprocess_env",
+                return_value={"PATH": "/usr/bin"},
+            ):
+                self.assertTrue(open_file_default(sample))
+                mock_popen.assert_called_once()
+                self.assertEqual(mock_popen.call_args[0][0], ["xdg-open", str(sample.resolve())])
+                self.assertEqual(mock_popen.call_args[1]["env"], {"PATH": "/usr/bin"})
+
+                mock_popen.reset_mock()
+                self.assertTrue(reveal_in_file_manager(sample))
+                mock_popen.assert_called_once()
+                self.assertEqual(mock_popen.call_args[0][0], ["xdg-open", str(self.root.resolve())])
+                self.assertEqual(mock_popen.call_args[1]["env"], {"PATH": "/usr/bin"})
 
 
 if __name__ == "__main__":

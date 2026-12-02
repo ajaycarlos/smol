@@ -1,15 +1,15 @@
-# Owner: ajaycarlos <ajaycarlos.is-a.dev>
+# Owner: ajaycarlos <https://buymeacoffee.com/ajaycarlos>
 pkgname=smol-bin
-pkgver=4.5.0
+pkgver=5.0.0
 pkgrel=1
 pkgdesc="Hold. Drag. Drop. Smol."
 arch=('x86_64')
-url="https://ajaycarlos.is-a.dev"
+url="https://github.com/ajaycarlos/smol"
 license=('MIT')
 depends=('ghostscript' 'ffmpeg')
 provides=('smol')
 conflicts=('smol')
-source_x86_64=("https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/download/v${pkgver}/smol-${pkgver}-linux-x86_64.tar.gz")
+source_x86_64=("https://github.com/ajaycarlos/smol/releases/download/v${pkgver}/smol-${pkgver}-linux-x86_64.tar.gz")
 sha256sums_x86_64=('SKIP')
 
 package() {

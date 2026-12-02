@@ -3,11 +3,11 @@
 ; Compile via: ISCC.exe build\windows\smol_setup.iss
 
 #define MyAppName "SMOL"
-#define MyAppVersion "4.5.0"
+#define MyAppVersion "5.0.0"
 #define MyAppPublisher "ajaycarlos"
-#define MyAppURL "https://ajaycarlos.is-a.dev"
-#define MyAppPublisherURL "https://ajaycarlos.is-a.dev"
-#define MyAppSupportURL "https://github.com/ajaycarlos/smol-DnD-file-compressor"
+#define MyAppURL "https://buymeacoffee.com/ajaycarlos"
+#define MyAppPublisherURL "https://buymeacoffee.com/ajaycarlos"
+#define MyAppSupportURL "https://github.com/ajaycarlos/smol"
 #define MyAppExeName "smol.exe"
 
 [Setup]
@@ -19,7 +19,7 @@ AppPublisherURL={#MyAppPublisherURL}
 AppSupportURL={#MyAppSupportURL}
 AppUpdatesURL={#MyAppSupportURL}
 AppComments=Hold. Drag. Drop. Smol.
-VersionInfoCompany=ajaycarlos (ajaycarlos.is-a.dev)
+VersionInfoCompany=ajaycarlos (buymeacoffee.com/ajaycarlos)
 VersionInfoDescription=Hold. Drag. Drop. Smol.
 VersionInfoProductName={#MyAppName}
 VersionInfoProductVersion={#MyAppVersion}

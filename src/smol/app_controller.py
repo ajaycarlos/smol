@@ -197,6 +197,8 @@ class AppController(QObject):
         self.main_window.reset_donut_position_requested.connect(self._reset_donut_position)
         self.main_window.retry_hooks_requested.connect(self.reinitialize_key_listener)
         self.main_window.files_dropped.connect(self.enqueue_files)
+        self.main_window.files_selected_for_donut.connect(self.present_donut_for_files)
+        self.main_window.cancel_donut_selection_requested.connect(self._on_cancel_donut_selection)
         self.main_window.config_updated.connect(self._apply_updated_config)
         self.main_window.minimized_to_tray.connect(self._on_main_window_minimized_to_tray)
         self.main_window.quit_requested.connect(self.quit_application)
@@ -860,6 +862,7 @@ class AppController(QObject):
             self.donut.state == DonutState.COMPRESSING
             or self.donut.is_manual_pinned
             or self.donut.is_awaiting_custom_input
+            or self.donut.is_file_selection_active
         ):
             return
         if self.donut.is_waiting_for_drag:
@@ -889,6 +892,34 @@ class AppController(QObject):
         if self.donut.state == DonutState.COMPRESSING:
             self.cancel_active_batch()
         self.donut.hide_overlay()
+
+    def _on_cancel_donut_selection(self) -> None:
+        if self.donut.is_file_selection_active:
+            self._hover_release_grace.stop()
+            self.key_listener.cancel_hold()
+            self.donut.hide_overlay()
+
+    def present_donut_for_files(self, paths: List[Path]) -> bool:
+        """Open the radial donut over Home dropzone so user can pick a target for selected files."""
+        if not self._is_live_interaction_allowed():
+            return False
+        clean_paths: List[Path] = []
+        seen = set()
+        for raw in paths:
+            if not raw:
+                continue
+            path = Path(raw)
+            key = str(path.resolve()) if path.exists() else str(path)
+            if key in seen:
+                continue
+            seen.add(key)
+            clean_paths.append(path)
+        if not clean_paths:
+            return False
+        self._hover_release_grace.stop()
+        self.key_listener.cancel_hold()
+        anchor = self.main_window.home_drop_center_global()
+        return self.donut.summon_for_file_selection(clean_paths, anchor_global_pos=anchor)
 
     def enqueue_files(
         self,
@@ -1123,9 +1154,9 @@ class AppController(QObject):
             else:
                 self.donut.show_outcome(
                     DonutState.SUCCESS,
-                    pct_badge if saved_bytes > 0 else "Done",
-                    format_bytes(saved_bytes) + " saved" if saved_bytes > 0 else "Optimal",
-                    auto_hide_ms=1700,
+                    "",
+                    "",
+                    auto_hide_ms=1400,
                 )
 
         if self.tray_icon is not None and self.config.get("show_notifications", True):

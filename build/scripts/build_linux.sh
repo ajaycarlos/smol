@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build script for packaging SMOL on Linux (x86_64):
 #   1. PyInstaller standalone bundle (dist/smol/)
-#   2. User-local installer tarball (dist/smol-4.5.0-linux-x86_64.tar.gz)
-#   3. Debian/Ubuntu/Linux Mint .deb package (dist/smol_4.5.0_amd64.deb) if dpkg-deb is available
+#   2. User-local installer tarball (dist/smol-5.0.0-linux-x86_64.tar.gz)
+#   3. Debian/Ubuntu/Linux Mint .deb package (dist/smol_5.0.0_amd64.deb) if dpkg-deb is available
 
 set -euo pipefail
 
@@ -85,9 +85,9 @@ Version: ${APP_VERSION}
 Section: utils
 Priority: optional
 Architecture: amd64
-Owner: ajaycarlos <ajaycarlos.is-a.dev>
-Maintainer: ajaycarlos <ajaycarlos.is-a.dev>
-Homepage: https://ajaycarlos.is-a.dev
+Owner: ajaycarlos <https://buymeacoffee.com/ajaycarlos>
+Maintainer: ajaycarlos <https://buymeacoffee.com/ajaycarlos>
+Homepage: https://github.com/ajaycarlos/smol
 Depends: libc6, libgl1, libxkbcommon-x11-0, libxcb-xinerama0
 Recommends: ghostscript, ffmpeg
 Description: Hold. Drag. Drop. Smol.

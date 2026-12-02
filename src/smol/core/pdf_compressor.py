@@ -18,7 +18,11 @@ from smol.core.models import (
     JobStatus,
     QualityPreference,
 )
-from smol.utils.binary_resolver import resolve_ghostscript_binary
+from smol.utils.binary_resolver import (
+    get_clean_subprocess_env,
+    get_ghostscript_info,
+    resolve_ghostscript_binary,
+)
 from smol.utils.file_ops import GLOBAL_TEMP_MANAGER, TempFileManager, atomic_commit_file
 from smol.utils.formatting import format_bytes
 
@@ -187,6 +191,13 @@ class PDFCompressor:
             )
             job.summary_message = job.error_message
             return job
+
+        if self._explicit_gs_path is None:
+            working_gs, _ = get_ghostscript_info(gs_bin)
+            if working_gs is None:
+                working_gs, _ = get_ghostscript_info()
+            if working_gs is not None:
+                gs_bin = working_gs
 
         presets = (
             list(self._PROFILES_BY_PREF[settings.quality_preference])
@@ -503,6 +514,7 @@ class PDFCompressor:
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "text": True,
+            "env": get_clean_subprocess_env(gs_bin),
         }
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)

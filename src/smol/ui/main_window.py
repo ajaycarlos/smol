@@ -12,19 +12,18 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from PyQt5.QtCore import (
     QEasingCurve,
+    QPoint,
     QPointF,
     QPropertyAnimation,
     QRectF,
     QSize,
     Qt,
-    QUrl,
     pyqtSignal,
 )
 from PyQt5.QtGui import (
     QCloseEvent,
     QColor,
     QConicalGradient,
-    QDesktopServices,
     QDragEnterEvent,
     QDragLeaveEvent,
     QDropEvent,
@@ -96,12 +95,12 @@ from smol.ui.widgets import (
     ToggleSwitch,
 )
 from smol.utils.binary_resolver import get_ffmpeg_info, get_ghostscript_info
-from smol.utils.file_ops import reveal_in_file_manager
+from smol.utils.file_ops import open_url_external, reveal_in_file_manager
 from smol.utils.formatting import format_bytes
 from smol.utils.resources import load_brand_fonts
 
-GITHUB_REPO_URL = "https://github.com/ajaycarlos/smol-DnD-file-compressor"
-OWNER_WEBSITE_URL = "https://ajaycarlos.is-a.dev"
+GITHUB_REPO_URL = "https://github.com/ajaycarlos/smol"
+BUY_ME_A_COFFEE_URL = "https://buymeacoffee.com/ajaycarlos"
 
 
 class BrandDonutMark(QWidget):
@@ -370,6 +369,7 @@ class _PresetCategoryControls:
         custom_unit: QComboBox,
         quality_combo: QComboBox,
         metadata_chk: Optional[ToggleSwitch] = None,
+        status_note_lbl: Optional[QLabel] = None,
     ) -> None:
         self.mode_combo = mode_combo
         self.preset_combo = preset_combo
@@ -377,6 +377,7 @@ class _PresetCategoryControls:
         self.custom_unit = custom_unit
         self.quality_combo = quality_combo
         self.metadata_chk = metadata_chk
+        self.status_note_lbl = status_note_lbl
 
 
 class MainWindow(QMainWindow):
@@ -388,6 +389,8 @@ class MainWindow(QMainWindow):
     reset_donut_position_requested = pyqtSignal()
     retry_hooks_requested = pyqtSignal()
     files_dropped = pyqtSignal(list)
+    files_selected_for_donut = pyqtSignal(list)
+    cancel_donut_selection_requested = pyqtSignal()
     config_updated = pyqtSignal(dict)
     minimized_to_tray = pyqtSignal()
     quit_requested = pyqtSignal()
@@ -410,7 +413,7 @@ class MainWindow(QMainWindow):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         load_brand_fonts()
-        self.setWindowTitle("SMOL — Hold. Drag. Drop.")
+        self.setWindowTitle("SMOL")
         self.setMinimumSize(840, 590)
         self.resize(960, 660)
 
@@ -441,6 +444,8 @@ class MainWindow(QMainWindow):
         self._clip_shortcut.activated.connect(self.clipboard_compress_requested.emit)
         self._undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
         self._undo_shortcut.activated.connect(self.undo_requested.emit)
+        self._esc_shortcut = QShortcut(QKeySequence(Qt.Key_Escape), self)
+        self._esc_shortcut.activated.connect(self.cancel_donut_selection_requested.emit)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -542,28 +547,29 @@ class MainWindow(QMainWindow):
 
         # Compact footer links
         self.footer_links_widget = QWidget()
-        footer_row = QHBoxLayout(self.footer_links_widget)
-        footer_row.setContentsMargins(0, 4, 0, 2)
-        footer_row.setSpacing(6)
+        footer_col = QVBoxLayout(self.footer_links_widget)
+        footer_col.setContentsMargins(0, 4, 0, 2)
+        footer_col.setSpacing(6)
 
         self.sidebar_github_btn = QPushButton("GitHub")
         self.sidebar_github_btn.setObjectName("SidebarFooterBtn")
         self.sidebar_github_btn.setCursor(Qt.PointingHandCursor)
         self.sidebar_github_btn.setIconSize(QSize(14, 14))
+        self.sidebar_github_btn.setToolTip(GITHUB_REPO_URL)
         self.sidebar_github_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl(GITHUB_REPO_URL))
+            lambda _c=False: open_url_external(GITHUB_REPO_URL)
         )
-        footer_row.addWidget(self.sidebar_github_btn, 1)
+        footer_col.addWidget(self.sidebar_github_btn)
 
-        self.sidebar_web_btn = QPushButton("Website")
-        self.sidebar_web_btn.setObjectName("SidebarFooterBtn")
-        self.sidebar_web_btn.setCursor(Qt.PointingHandCursor)
-        self.sidebar_web_btn.setIconSize(QSize(14, 14))
-        self.sidebar_web_btn.setToolTip("ajaycarlos.is-a.dev")
-        self.sidebar_web_btn.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl(OWNER_WEBSITE_URL))
+        self.sidebar_coffee_btn = QPushButton("Buy Me a Coffee")
+        self.sidebar_coffee_btn.setObjectName("SidebarFooterBtn")
+        self.sidebar_coffee_btn.setCursor(Qt.PointingHandCursor)
+        self.sidebar_coffee_btn.setIconSize(QSize(14, 14))
+        self.sidebar_coffee_btn.setToolTip(BUY_ME_A_COFFEE_URL)
+        self.sidebar_coffee_btn.clicked.connect(
+            lambda _c=False: open_url_external(BUY_ME_A_COFFEE_URL)
         )
-        footer_row.addWidget(self.sidebar_web_btn, 1)
+        footer_col.addWidget(self.sidebar_coffee_btn)
         layout.addWidget(self.footer_links_widget)
 
         self.sidebar_version_lbl = QLabel(f"Version {__version__}")
@@ -634,8 +640,8 @@ class MainWindow(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.viewport().setAutoFillBackground(False)
-        scroll.viewport().setStyleSheet("background-color: transparent;")
-        container.setStyleSheet("background-color: transparent;")
+        scroll.viewport().setObjectName("ScrollViewport")
+        container.setObjectName("ScrollContent")
         scroll.setWidget(container)
         return scroll
 
@@ -676,6 +682,18 @@ class MainWindow(QMainWindow):
 
         return page
 
+    def home_drop_center_global(self) -> QPoint:
+        """Return global screen center coordinates of the Home dropzone card."""
+        card = self.home_drop_card
+        if self.isVisible() and card.isVisible() and card.width() > 20 and card.height() > 20:
+            return card.mapToGlobal(card.rect().center())
+        from PyQt5.QtWidgets import QApplication
+
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            return screen.availableGeometry().center()
+        return self.frameGeometry().center()
+
     def _open_file_picker(self) -> None:
         chosen, _ = QFileDialog.getOpenFileNames(
             self,
@@ -686,7 +704,7 @@ class MainWindow(QMainWindow):
             "*.mp4 *.mov *.mkv *.webm *.mp3 *.m4a *.ogg *.opus);;All Files (*)",
         )
         if chosen:
-            self.files_dropped.emit([Path(p) for p in chosen])
+            self.files_selected_for_donut.emit([Path(p) for p in chosen])
 
     def _build_general_page(self) -> QWidget:
         container = QWidget()
@@ -714,8 +732,8 @@ class MainWindow(QMainWindow):
 
         self.close_behavior_combo = QComboBox()
         self.close_behavior_combo.setMinimumWidth(190)
-        self.close_behavior_combo.addItem("Hide to system tray", "tray")
         self.close_behavior_combo.addItem("Ask every time", "ask")
+        self.close_behavior_combo.addItem("Hide to system tray", "tray")
         self.close_behavior_combo.addItem("Quit SMOL", "quit")
         self.close_behavior_combo.currentIndexChanged.connect(self._emit_general_update)
         bl.addWidget(
@@ -958,11 +976,12 @@ class MainWindow(QMainWindow):
         hdr.setObjectName("SectionHeading")
         form.addRow(hdr)
 
+        status_note_lbl: Optional[QLabel] = None
         if status_note:
-            note_lbl = QLabel(status_note)
-            note_lbl.setObjectName("SubtitleLabel")
-            note_lbl.setWordWrap(True)
-            form.addRow(note_lbl)
+            status_note_lbl = QLabel(status_note)
+            status_note_lbl.setObjectName("SubtitleLabel")
+            status_note_lbl.setWordWrap(True)
+            form.addRow(status_note_lbl)
 
         mode_combo = QComboBox()
         mode_combo.addItem("Target max file size", "target_size")
@@ -1044,6 +1063,7 @@ class MainWindow(QMainWindow):
             custom_unit=custom_unit,
             quality_combo=quality_combo,
             metadata_chk=metadata_chk,
+            status_note_lbl=status_note_lbl,
         )
         return card, controls
 
@@ -1091,6 +1111,7 @@ class MainWindow(QMainWindow):
         self.pdf_custom_spin = pdf_ctrl.custom_spin
         self.pdf_custom_unit = pdf_ctrl.custom_unit
         self.pdf_quality_combo = pdf_ctrl.quality_combo
+        self.pdf_status_note = pdf_ctrl.status_note_lbl
 
         doc_card, doc_ctrl = self._build_preset_card(
             "OFFICE DOCS, EPUB, SVG & ZIP",
@@ -1114,6 +1135,7 @@ class MainWindow(QMainWindow):
         self.media_custom_spin = media_ctrl.custom_spin
         self.media_custom_unit = media_ctrl.custom_unit
         self.media_quality_combo = media_ctrl.quality_combo
+        self.media_status_note = media_ctrl.status_note_lbl
 
         for idx, (tab_title, card) in enumerate(
             (
@@ -1557,7 +1579,7 @@ class MainWindow(QMainWindow):
         desc.setWordWrap(True)
         about_col.addWidget(desc)
 
-        owner_lbl = QLabel("Owner: ajaycarlos  ·  ajaycarlos.is-a.dev")
+        owner_lbl = QLabel("Owner: ajaycarlos  ·  buymeacoffee.com/ajaycarlos")
         owner_lbl.setObjectName("SubtitleLabel")
         about_col.addWidget(owner_lbl)
 
@@ -1565,13 +1587,15 @@ class MainWindow(QMainWindow):
         btn_row.setSpacing(8)
         gh_btn = QPushButton("GitHub Repository")
         gh_btn.setCursor(Qt.PointingHandCursor)
-        gh_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(GITHUB_REPO_URL)))
+        gh_btn.setToolTip(GITHUB_REPO_URL)
+        gh_btn.clicked.connect(lambda _c=False: open_url_external(GITHUB_REPO_URL))
         btn_row.addWidget(gh_btn)
 
-        web_btn = QPushButton("ajaycarlos.is-a.dev")
-        web_btn.setCursor(Qt.PointingHandCursor)
-        web_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(OWNER_WEBSITE_URL)))
-        btn_row.addWidget(web_btn)
+        coffee_btn = QPushButton("Buy Me a Coffee")
+        coffee_btn.setCursor(Qt.PointingHandCursor)
+        coffee_btn.setToolTip(BUY_ME_A_COFFEE_URL)
+        coffee_btn.clicked.connect(lambda _c=False: open_url_external(BUY_ME_A_COFFEE_URL))
+        btn_row.addWidget(coffee_btn)
 
         self.guide_btn = QPushButton("Welcome Guide")
         self.guide_btn.setCursor(Qt.PointingHandCursor)
@@ -1593,30 +1617,29 @@ class MainWindow(QMainWindow):
         eng_hdr = QLabel("LOCAL COMPRESSION ENGINES")
         eng_hdr.setObjectName("SectionHeading")
         eng_hdr_row.addWidget(eng_hdr, 1)
-        recheck_btn = QPushButton("Check again")
-        recheck_btn.setCursor(Qt.PointingHandCursor)
-        eng_hdr_row.addWidget(recheck_btn)
+        self.recheck_engines_btn = QPushButton("Check again")
+        self.recheck_engines_btn.setCursor(Qt.PointingHandCursor)
+        eng_hdr_row.addWidget(self.recheck_engines_btn)
         eng_layout.addLayout(eng_hdr_row)
 
         from smol.ui.engine_health import EngineHealthWidget
         self.about_engine_health = EngineHealthWidget()
-        recheck_btn.clicked.connect(self.about_engine_health.refresh)
+        self.about_engine_health.engines_rechecked.connect(self._sync_engine_status_labels)
+        self.recheck_engines_btn.clicked.connect(self._on_recheck_engines_clicked)
         eng_layout.addWidget(self.about_engine_health)
 
-        gs_path, gs_ver = get_ghostscript_info()
-        ff_path, ff_ver = get_ffmpeg_info()
-        gs_status = f"Ready ({gs_ver or 'detected'})" if gs_path else "Not detected (install Ghostscript for PDF compression)"
-        ff_status = f"Ready ({ff_ver or 'detected'})" if ff_path else "Not detected (install FFmpeg for audio/video compression)"
+        self.about_engine_body = QLabel("")
+        self.about_engine_body.setObjectName("SubtitleLabel")
+        self.about_engine_body.setWordWrap(True)
+        eng_layout.addWidget(self.about_engine_body)
 
-        eng_body = QLabel(
-            f"• Images (Pillow): Ready — JPG, JPEG, PNG, WEBP, AVIF, GIF, TIFF\n"
-            f"• PDFs (Ghostscript): {gs_status}\n"
-            "• Documents & Archives (Built-in): Ready — DOCX, PPTX, XLSX, ODT, ODS, ODP, EPUB, SVG, ZIP\n"
-            f"• Audio & Video (FFmpeg): {ff_status}"
-        )
-        eng_body.setObjectName("SubtitleLabel")
-        eng_body.setWordWrap(True)
-        eng_layout.addWidget(eng_body)
+        self.about_engine_feedback = QLabel("")
+        self.about_engine_feedback.setObjectName("SubtitleLabel")
+        self.about_engine_feedback.setWordWrap(True)
+        self.about_engine_feedback.setVisible(False)
+        eng_layout.addWidget(self.about_engine_feedback)
+
+        self._sync_engine_status_labels()
         root.addWidget(engines_card)
 
         platform_card = QFrame()
@@ -1639,8 +1662,8 @@ class MainWindow(QMainWindow):
         plat_layout.addWidget(plat_body)
         root.addWidget(platform_card)
 
-        # Collapsed-by-default Advanced & Maintenance disclosure
-        self.advanced_toggle_btn = QPushButton("Advanced & Maintenance ▸")
+        # Collapsed-by-default Advanced Maintenance disclosure
+        self.advanced_toggle_btn = QPushButton("Advanced Maintenance ▸")
         self.advanced_toggle_btn.setObjectName("NavButton")
         self.advanced_toggle_btn.setCheckable(True)
         self.advanced_toggle_btn.setChecked(False)
@@ -1678,8 +1701,86 @@ class MainWindow(QMainWindow):
     def _on_advanced_maintenance_toggled(self, expanded: bool) -> None:
         self.advanced_maintenance_card.setVisible(bool(expanded))
         self.advanced_toggle_btn.setText(
-            "Advanced & Maintenance ▾" if expanded else "Advanced & Maintenance ▸"
+            "Advanced Maintenance ▾" if expanded else "Advanced Maintenance ▸"
         )
+
+    def _sync_engine_status_labels(self) -> Tuple[Optional[Path], Optional[Path]]:
+        """Re-probe local engines and synchronize About & Presets engine status text."""
+        gs_path, gs_ver = get_ghostscript_info()
+        ff_path, ff_ver = get_ffmpeg_info()
+
+        gs_status = (
+            f"Ready ({gs_ver or 'detected'})"
+            if gs_path
+            else "Not detected (install Ghostscript for PDF compression)"
+        )
+        ff_status = (
+            f"Ready ({ff_ver or 'detected'})"
+            if ff_path
+            else "Not detected (install FFmpeg for audio/video compression)"
+        )
+        self.about_engine_body.setText(
+            f"• Images (Pillow): Ready — JPG, JPEG, PNG, WEBP, AVIF, GIF, TIFF\n"
+            f"• PDFs (Ghostscript): {gs_status}\n"
+            "• Documents & Archives (Built-in): Ready — DOCX, PPTX, XLSX, ODT, ODS, ODP, EPUB, SVG, ZIP\n"
+            f"• Audio & Video (FFmpeg): {ff_status}"
+        )
+
+        if getattr(self, "pdf_status_note", None) is not None:
+            self.pdf_status_note.setText(  # type: ignore[union-attr]
+                f"Ghostscript ready ({gs_ver or 'detected'})"
+                if gs_path
+                else "Ghostscript not detected — install Ghostscript to enable PDF compression."
+            )
+        if getattr(self, "media_status_note", None) is not None:
+            self.media_status_note.setText(  # type: ignore[union-attr]
+                f"FFmpeg ready ({ff_ver or 'detected'})"
+                if ff_path
+                else "FFmpeg not detected — install FFmpeg to compress MP4, MOV, MKV, WEBM, MP3, M4A, OGG, and OPUS."
+            )
+        return gs_path, ff_path
+
+    def refresh_engine_statuses(self) -> List[str]:
+        """Re-run engine detection, update UI badges & labels, and return missing engine names."""
+        gs_ready, ff_ready = self.about_engine_health.refresh()
+        self._sync_engine_status_labels()
+        missing: List[str] = []
+        if not gs_ready:
+            missing.append("Ghostscript")
+        if not ff_ready:
+            missing.append("FFmpeg")
+        p = self._palette
+        if not missing:
+            self.about_engine_feedback.setText("All local compression engines are detected and ready.")
+            self.about_engine_feedback.setStyleSheet(
+                f"color: {p.success}; font-size: 12px; font-weight: 600;"
+            )
+            self.about_engine_feedback.setVisible(True)
+        else:
+            self.about_engine_feedback.setText(
+                f"Missing local engine(s): {', '.join(missing)}. Click an Install pill or follow the prompt to install."
+            )
+            self.about_engine_feedback.setStyleSheet(
+                f"color: {p.warning}; font-size: 12px; font-weight: 600;"
+            )
+            self.about_engine_feedback.setVisible(True)
+        return missing
+
+    def _on_recheck_engines_clicked(self) -> None:
+        """Re-run engine checks and prompt the user with install guidance if any engine is missing."""
+        missing = self.refresh_engine_statuses()
+        if missing:
+            from smol.ui.engine_health import EngineQuickFixDialog
+
+            title_name = " & ".join(missing)
+            dlg = EngineQuickFixDialog(
+                title_name,
+                palette=self._palette,
+                parent=self,
+                missing_engines=missing,
+            )
+            dlg.exec_()
+            self.refresh_engine_statuses()
 
     def _prompt_uninstall(self) -> None:
         from smol.utils.uninstaller import collect_uninstall_targets
@@ -1827,7 +1928,7 @@ class MainWindow(QMainWindow):
             return
         cfg = deepcopy(self._current_config) if self._current_config else {}
         cfg["launch_on_login"] = self.launch_login_switch.isChecked()
-        cfg["close_behavior"] = str(self.close_behavior_combo.currentData() or "tray")
+        cfg["close_behavior"] = str(self.close_behavior_combo.currentData() or "ask")
         cfg["show_notifications"] = self.notifications_chk.isChecked()
         cfg["enable_sounds"] = self.sounds_chk.isChecked()
         cfg["output_directory"] = self.output_dir_edit.text().strip()
@@ -1952,7 +2053,7 @@ class MainWindow(QMainWindow):
             # General controls
             self.launch_login_switch.setChecked(bool(config.get("launch_on_login", False)))
             self._set_combo_by_data(
-                self.close_behavior_combo, str(config.get("close_behavior", "tray"))
+                self.close_behavior_combo, str(config.get("close_behavior", "ask"))
             )
             self.notifications_chk.setChecked(bool(config.get("show_notifications", True)))
             self.sounds_chk.setChecked(bool(config.get("enable_sounds", True)))
@@ -2073,14 +2174,14 @@ class MainWindow(QMainWindow):
         self.sidebar_github_btn.setIcon(
             make_vector_qicon("github", palette.text_secondary, size=14)
         )
-        self.sidebar_web_btn.setIcon(
-            make_vector_qicon("globe", palette.text_secondary, size=14)
+        self.sidebar_coffee_btn.setIcon(
+            make_vector_qicon("coffee", palette.text_secondary, size=14)
         )
         self.clip_btn.setIcon(
             make_vector_qicon("clipboard", palette.text_secondary, size=15)
         )
         self.version_pill.setStyleSheet(
-            f"background-color: {palette.accent_soft}; color: {palette.accent}; "
+            f"background-color: {palette.accent_soft}; color: {palette.text_primary}; "
             f"border: 1px solid {palette.accent_border}; border-radius: 6px; "
             "padding: 2px 8px; font-size: 11px; font-weight: 700;"
         )
@@ -2160,7 +2261,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._hide_on_close:
-            behavior = str(self._current_config.get("close_behavior", "tray")).lower()
+            behavior = str(self._current_config.get("close_behavior", "ask")).lower()
             if behavior == "quit":
                 event.accept()
                 self.quit_requested.emit()

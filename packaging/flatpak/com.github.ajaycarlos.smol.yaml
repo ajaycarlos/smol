@@ -20,5 +20,5 @@ modules:
       - install -Dm644 assets/icons/smol_mark.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/com.github.ajaycarlos.smol.svg
     sources:
       - type: git
-        url: https://github.com/ajaycarlos/smol-DnD-file-compressor.git
-        tag: v4.5.0
+        url: https://github.com/ajaycarlos/smol.git
+        tag: v5.0.0

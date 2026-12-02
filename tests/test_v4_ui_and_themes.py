@@ -321,7 +321,7 @@ class TestV4UIAndThemes(unittest.TestCase):
         self.assertEqual(dropped, [good_png])
 
     def test_about_page_owner_website_and_autostart_helper(self) -> None:
-        from PyQt5.QtWidgets import QLabel
+        from PyQt5.QtWidgets import QLabel, QPushButton
 
         store = ConfigStore(self.root / "about_cfg.json")
         controller = AppController(
@@ -332,9 +332,21 @@ class TestV4UIAndThemes(unittest.TestCase):
         self._register_controller_cleanup(controller)
         controller.start(show_window=False)
 
-        about_texts = " ".join(lbl.text() for lbl in controller.main_window.about_page.findChildren(QLabel))
+        mw = controller.main_window
+        self.assertEqual(mw.windowTitle(), "SMOL")
+        self.assertEqual(mw.sidebar_github_btn.text(), "GitHub")
+        self.assertEqual(mw.sidebar_coffee_btn.text(), "Buy Me a Coffee")
+        self.assertEqual(mw.advanced_toggle_btn.text(), "Advanced Maintenance ▸")
+        mw.advanced_toggle_btn.click()
+        self.assertEqual(mw.advanced_toggle_btn.text(), "Advanced Maintenance ▾")
+
+        about_texts = " ".join(lbl.text() for lbl in mw.about_page.findChildren(QLabel))
+        about_btn_texts = " ".join(btn.text() for btn in mw.about_page.findChildren(QPushButton))
         self.assertIn("ajaycarlos", about_texts)
-        self.assertIn("ajaycarlos.is-a.dev", about_texts)
+        self.assertIn("buymeacoffee.com/ajaycarlos", about_texts)
+        self.assertNotIn("ajaycarlos.is-a.dev", about_texts)
+        self.assertIn("GitHub Repository", about_btn_texts)
+        self.assertIn("Buy Me a Coffee", about_btn_texts)
         self.assertIn(f"v{__version__}", about_texts)
 
         if os.name == "posix":
@@ -347,6 +359,157 @@ class TestV4UIAndThemes(unittest.TestCase):
             self.assertTrue(is_autostart_enabled(cfg_home))
             self.assertTrue(set_autostart_enabled(False, cfg_home))
             self.assertFalse(desktop_file.exists())
+
+    def test_scroll_containers_do_not_cascade_transparent_bg_and_presets_stay_readable(self) -> None:
+        store = ConfigStore(self.root / "contrast_cfg.json")
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self._register_controller_cleanup(controller)
+        controller.start(show_window=False)
+        mw = controller.main_window
+
+        for page in (mw.general_page, mw.presets_page, mw.trigger_page, mw.theme_page, mw.about_page):
+            widget = page.widget() if hasattr(page, "widget") else page
+            self.assertEqual(widget.styleSheet(), "")
+            self.assertEqual(widget.objectName(), "ScrollContent")
+
+        for mode in ("dark", "light"):
+            mw._select_theme_mode(mode)
+            for _pid, _label, dark_hex, _light_hex in ACCENT_PRESETS:
+                mw._select_accent(dark_hex)
+                self.app.processEvents()
+                p = get_theme_palette(mode, accent_color=dark_hex)
+                qss = build_stylesheet(mode, accent_color=dark_hex)
+                self.assertIn("QPushButton#SegmentedButton:checked", qss)
+                self.assertIn("QPushButton#PrimaryButton:checked", qss)
+                self.assertGreaterEqual(_contrast_ratio(p.text_on_accent, p.accent), 4.5)
+                self.assertGreaterEqual(_contrast_ratio(p.text_primary, p.accent_soft), 4.5)
+                # Presets segmented tabs stay legible on every tab
+                for idx in range(len(mw._preset_tab_buttons)):
+                    mw._select_preset_tab(idx)
+                    self.assertTrue(mw._preset_tab_buttons[idx].isChecked())
+                mw.grab()
+
+    def test_choose_files_opens_radial_donut_and_clicks_target_to_compress(self) -> None:
+        import math
+        import random
+        from PIL import Image, ImageDraw
+        from PyQt5.QtCore import QEventLoop, QTimer
+        from PyQt5.QtGui import QMouseEvent
+        from smol.ui.donut_overlay import DonutState
+
+        sample = self.root / "choose_photo.jpg"
+        rng = random.Random(7)
+        im = Image.new("RGB", (900, 600))
+        draw = ImageDraw.Draw(im)
+        for _ in range(250):
+            x0, y0 = rng.randint(0, 800), rng.randint(0, 500)
+            draw.rectangle((x0, y0, x0 + 80, y0 + 80), fill=(rng.randint(0, 255), 80, 170))
+        im.save(str(sample), "JPEG", quality=96)
+
+        store = ConfigStore(self.root / "choose_cfg.json")
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self._register_controller_cleanup(controller)
+        controller.start(show_window=False)
+        mw = controller.main_window
+
+        with patch("smol.ui.main_window.QFileDialog.getOpenFileNames", return_value=([str(sample)], "All Files (*)")):
+            mw.home_drop_card.choose_files_btn.click()
+
+        self.app.processEvents()
+        self.assertTrue(controller.donut.is_file_selection_active)
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
+        self.assertTrue(controller.donut.is_overlay_visible)
+
+        # Hover & click first radial petal ("50 KB")
+        cx = controller.donut.width() / 2.0
+        cy = controller.donut.height() / 2.0
+        step = 360.0 / float(len(controller.donut.segments))
+        rad = math.radians((step / 2.0) - 90.0)
+        click_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
+
+        loop = QEventLoop()
+        jobs = []
+        controller.batch_completed.connect(lambda j: (jobs.extend(j), loop.quit()))
+
+        controller.donut.mousePressEvent(
+            QMouseEvent(QEvent.MouseButtonPress, click_pt, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        )
+        controller.donut.mouseReleaseEvent(
+            QMouseEvent(QEvent.MouseButtonRelease, click_pt, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        )
+        QTimer.singleShot(5000, loop.quit)
+        loop.exec_()
+
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].status, JobStatus.SUCCESS)
+        self.assertIsNotNone(jobs[0].output_path)
+        self.assertTrue(jobs[0].output_path.exists())
+        self.assertEqual(controller.donut.state, DonutState.SUCCESS)
+        self.assertEqual(controller.donut._status_title, "")
+
+        # Recent compressions Open and Folder buttons invoke file_ops on the compressed file
+        row = mw.results_view._rows[0]
+        self.assertIsNotNone(row.open_btn)
+        self.assertIsNotNone(row.folder_btn)
+        with patch("smol.ui.results_view.open_file_default", return_value=True) as mock_open, patch(
+            "smol.ui.results_view.reveal_in_file_manager", return_value=True
+        ) as mock_reveal:
+            row.open_btn.click()  # type: ignore[union-attr]
+            mock_open.assert_called_once_with(jobs[0].output_path)
+            row.folder_btn.click()  # type: ignore[union-attr]
+            mock_reveal.assert_called_once_with(jobs[0].output_path)
+
+        # Esc cancels Choose Files selection donut cleanly
+        with patch("smol.ui.main_window.QFileDialog.getOpenFileNames", return_value=([str(sample)], "All Files (*)")):
+            mw.home_drop_card.choose_files_btn.click()
+        self.app.processEvents()
+        self.assertTrue(controller.donut.is_file_selection_active)
+        mw.cancel_donut_selection_requested.emit()
+        self.app.processEvents()
+        self.assertFalse(controller.donut.is_file_selection_active)
+        self.assertEqual(controller.donut.state, DonutState.IDLE)
+
+    def test_about_recheck_engines_updates_status_and_prompts_when_missing(self) -> None:
+        store = ConfigStore(self.root / "recheck_cfg.json")
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self._register_controller_cleanup(controller)
+        controller.start(show_window=False)
+        mw = controller.main_window
+
+        with patch("smol.ui.engine_health.get_ghostscript_info", return_value=(None, None)), patch(
+            "smol.ui.engine_health.get_ffmpeg_info", return_value=(None, None)
+        ), patch("smol.ui.main_window.get_ghostscript_info", return_value=(None, None)), patch(
+            "smol.ui.main_window.get_ffmpeg_info", return_value=(None, None)
+        ), patch("smol.ui.engine_health.EngineQuickFixDialog.exec_", return_value=1) as mock_exec:
+            mw.recheck_engines_btn.click()
+            mock_exec.assert_called_once()
+            self.assertIn("Not detected", mw.about_engine_body.text())
+            self.assertIn("Missing local engine", mw.about_engine_feedback.text())
+            self.assertTrue(mw.about_engine_health._gs_missing)
+            self.assertTrue(mw.about_engine_health._ff_missing)
+
+        with patch("smol.ui.engine_health.get_ghostscript_info", return_value=(Path("/usr/bin/gs"), "10.02")), patch(
+            "smol.ui.engine_health.get_ffmpeg_info", return_value=(Path("/usr/bin/ffmpeg"), "6.1")
+        ), patch("smol.ui.main_window.get_ghostscript_info", return_value=(Path("/usr/bin/gs"), "10.02")), patch(
+            "smol.ui.main_window.get_ffmpeg_info", return_value=(Path("/usr/bin/ffmpeg"), "6.1")
+        ), patch("smol.ui.engine_health.EngineQuickFixDialog.exec_") as mock_exec_ok:
+            mw.recheck_engines_btn.click()
+            mock_exec_ok.assert_not_called()
+            self.assertIn("Ready (10.02)", mw.about_engine_body.text())
+            self.assertIn("Ready (6.1)", mw.about_engine_body.text())
+            self.assertIn("ready", mw.about_engine_feedback.text().lower())
 
 
 if __name__ == "__main__":

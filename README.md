@@ -77,7 +77,7 @@ smol --target 200KB --json photo.png
 
 ## Download & Install
 
-Pre-built release assets are published directly on **[GitHub Releases](https://github.com/ajaycarlos/smol-DnD-file-compressor/releases/latest)**:
+Pre-built release assets are published directly on **[GitHub Releases](https://github.com/ajaycarlos/smol/releases/latest)**:
 
 | Platform | Package | Type | How to Run |
 | --- | --- | --- | --- |

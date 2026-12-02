@@ -1029,8 +1029,9 @@ class InteractiveDonutArena(QFrame):
         )
         self.hint_pill.setText("Drop")
         self.hint_status.setText("onto any target size  ·  release in center to cancel")
+        p = self._palette
         self.hint_status.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 600; color: #cbd5e1; background: transparent; border: none; }"
+            f"QLabel {{ font-size: 12px; font-weight: 600; color: {p.text_secondary}; background: transparent; border: none; }}"
         )
 
     def _on_tile_drag_moved(self, sample_key: str, pos_in_stage: QPointF) -> None:
@@ -1091,8 +1092,9 @@ class InteractiveDonutArena(QFrame):
         self.donut_overlay.set_compressing(5, label)
         self.hint_pill.setText("SMOL")
         self.hint_status.setText(f"Compressing {SAMPLE_PRESETS[sample_key]['filename']} → {label}…")
+        p = self._palette
         self.hint_status.setStyleSheet(
-            "QLabel { font-size: 12px; font-weight: 600; color: #38bdf8; background: transparent; border: none; }"
+            f"QLabel {{ font-size: 12px; font-weight: 600; color: {p.info}; background: transparent; border: none; }}"
         )
         self._progress_timer.start()
 
@@ -1781,7 +1783,7 @@ class OnboardingView(QDialog):
         self.start_btn.setCursor(Qt.PointingHandCursor)
         self.start_btn.setStyleSheet(
             "QPushButton {"
-            "  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #10b981, stop:1 #06b6d4);"
+            "  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #047857, stop:1 #0284c7);"
             "  color: #ffffff;"
             "  font-size: 15px;"
             "  font-weight: 800;"
@@ -1790,7 +1792,7 @@ class OnboardingView(QDialog):
             "  border: none;"
             "}"
             "QPushButton:hover {"
-            "  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #059669, stop:1 #0891b2);"
+            "  background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #065f46, stop:1 #0369a1);"
             "}"
         )
         self.start_btn.clicked.connect(self._complete_onboarding)
@@ -1805,7 +1807,7 @@ class OnboardingView(QDialog):
         """When compression succeeds in tutorial, highlight Continue button."""
         self.tutorial_next_btn.setStyleSheet(
             "QPushButton {"
-            "  background-color: #10b981;"
+            "  background-color: #047857;"
             "  color: #ffffff;"
             "  font-size: 13px;"
             "  font-weight: 800;"
@@ -1814,7 +1816,7 @@ class OnboardingView(QDialog):
             "  border: none;"
             "}"
             "QPushButton:hover {"
-            "  background-color: #059669;"
+            "  background-color: #065f46;"
             "}"
         )
 

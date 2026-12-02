@@ -1007,7 +1007,13 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertIn("limited", controller.main_window.status_title.text().lower())
         self.assertIn("pynput unavailable", controller.main_window.status_detail.text())
 
+        # Default close behavior is "ask"
+        self.assertEqual(controller.config["close_behavior"], "ask")
+        self.assertEqual(controller.main_window.close_behavior_combo.currentData(), "ask")
+
         # Close-to-tray hides cleanly when tray mode is enabled
+        idx_tray = controller.main_window.close_behavior_combo.findData("tray")
+        controller.main_window.close_behavior_combo.setCurrentIndex(idx_tray)
         minimized = []
         controller.main_window.minimized_to_tray.connect(lambda: minimized.append(True))
         controller.main_window.set_hide_on_close(True)

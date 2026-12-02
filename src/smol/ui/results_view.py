@@ -264,7 +264,11 @@ class _ResultRowWidget(QFrame):
             msg_lbl.setWordWrap(True)
             info.addWidget(msg_lbl)
 
-        target_for_open = job.output_path or job.source_path
+        target_for_open = (
+            job.output_path
+            if (job.output_path is not None and job.output_path.exists())
+            else job.source_path
+        )
         if job.output_path is not None:
             path_lbl = QLabel(str(job.output_path))
             path_lbl.setObjectName("SubtitleLabel")
@@ -276,30 +280,40 @@ class _ResultRowWidget(QFrame):
         actions = QHBoxLayout()
         actions.setSpacing(6)
 
+        self.compare_btn: Optional[QPushButton] = None
+        self.open_btn: Optional[QPushButton] = None
+        self.folder_btn: Optional[QPushButton] = None
+        self.copy_btn: Optional[QPushButton] = None
+
         if job.file_type == FileType.IMAGE and (
             (job.output_path and job.output_path.exists()) or job.source_path.exists()
         ):
             compare_btn = QPushButton("Compare")
             compare_btn.setCursor(Qt.PointingHandCursor)
             compare_btn.clicked.connect(self._open_comparison)
+            self.compare_btn = compare_btn
             actions.addWidget(compare_btn)
 
         if job.output_path is not None and job.output_path.exists():
             open_btn = QPushButton("Open")
             open_btn.setCursor(Qt.PointingHandCursor)
-            open_btn.clicked.connect(lambda: open_file_default(job.output_path))  # type: ignore[arg-type]
+            out_path = job.output_path
+            open_btn.clicked.connect(lambda _c=False, p=out_path: open_file_default(p))
+            self.open_btn = open_btn
             actions.addWidget(open_btn)
 
         folder_btn = QPushButton("Folder")
         folder_btn.setCursor(Qt.PointingHandCursor)
-        folder_btn.clicked.connect(lambda: reveal_in_file_manager(target_for_open))
+        folder_btn.clicked.connect(lambda _c=False, p=target_for_open: reveal_in_file_manager(p))
         folder_btn.setEnabled(target_for_open.exists())
+        self.folder_btn = folder_btn
         actions.addWidget(folder_btn)
 
         if target_for_open.exists():
             copy_btn = QPushButton("Copy")
             copy_btn.setCursor(Qt.PointingHandCursor)
-            copy_btn.clicked.connect(lambda: self._copy_file(target_for_open, copy_btn))
+            copy_btn.clicked.connect(lambda _c=False, p=target_for_open, b=copy_btn: self._copy_file(p, b))
+            self.copy_btn = copy_btn
             actions.addWidget(copy_btn)
 
         if job.metadata.get("replaced_original"):
@@ -441,7 +455,9 @@ class ResultsView(QWidget):
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.viewport().setObjectName("ScrollViewport")
         self._container = QWidget()
+        self._container.setObjectName("ScrollContent")
         self._list_layout = QVBoxLayout(self._container)
         self._list_layout.setContentsMargins(0, 0, 2, 0)
         self._list_layout.setSpacing(8)

@@ -443,6 +443,10 @@ class DonutOverlay(QWidget):
         self._branch_hover_weights: List[float] = [0.0] * len(self._branch_segments)
 
         self._pending_custom_paths: List[Path] = []
+        self._pending_selection_paths: List[Path] = []
+        self._file_selection_mode: bool = False
+        self._selection_press_pos: Optional[QPoint] = None
+        self._hover_file_label: Optional[str] = None
         self._custom_dialog: Optional[CustomTargetDialog] = None
         self._enable_sounds: bool = True
         self._reduce_animations: bool = False
@@ -678,6 +682,10 @@ class DonutOverlay(QWidget):
     @property
     def is_awaiting_custom_input(self) -> bool:
         return self._awaiting_custom_input
+
+    @property
+    def is_file_selection_active(self) -> bool:
+        return self._file_selection_mode and self.isVisible() and not self._dismissing
 
     @property
     def placed_position(self) -> Optional[Tuple[int, int]]:
@@ -960,6 +968,11 @@ class DonutOverlay(QWidget):
 
     def _animate_radial(self, expand: bool) -> None:
         self._radial_anim.stop()
+        if self._reduce_animations:
+            self._radial_progress = 1.0 if expand else 0.0
+            self._update_hit_mask()
+            self.update()
+            return
         self._radial_anim.setDuration(200 if expand else 145)
         curve = QEasingCurve(QEasingCurve.OutBack if expand else QEasingCurve.InOutCubic)
         if expand:
@@ -1055,6 +1068,10 @@ class DonutOverlay(QWidget):
         self._progress = 0.0
         self._awaiting_custom_input = False
         self._pending_custom_paths = []
+        self._file_selection_mode = False
+        self._pending_selection_paths = []
+        self._selection_press_pos = None
+        self._hover_file_label = None
         self._hovered_segment_index = None
         self._hovered_branch_index = None
         self._center_cancel_hovered = False
@@ -1126,6 +1143,10 @@ class DonutOverlay(QWidget):
         self._painter_appear_fade = False
         self._drag_active = False
         self._awaiting_custom_input = False
+        self._file_selection_mode = False
+        self._pending_selection_paths = []
+        self._selection_press_pos = None
+        self._hover_file_label = None
         self._hover_count = 0
         self._progress = 0.0
         self._radial_progress = 0.0
@@ -1177,6 +1198,10 @@ class DonutOverlay(QWidget):
         self._manual_pinned = manual_pinned
         self._drag_active = False
         self._awaiting_custom_input = False
+        self._file_selection_mode = False
+        self._pending_selection_paths = []
+        self._selection_press_pos = None
+        self._hover_file_label = None
         self._hover_count = 0
         self._progress = 0.0
         self._hovered_segment_index = None
@@ -1236,6 +1261,134 @@ class DonutOverlay(QWidget):
         if not was_visible:
             self.visibility_changed.emit(True)
 
+    def summon_for_file_selection(
+        self,
+        paths: List[Path],
+        anchor_global_pos: Optional[QPoint] = None,
+    ) -> bool:
+        """Open the radial donut with target petals for click-selection after Choose Files."""
+        clean_paths = [Path(p) for p in paths if p]
+        if not clean_paths:
+            return False
+
+        if not any(is_supported_drop_path(p) for p in clean_paths):
+            if anchor_global_pos is not None and not self._embedded:
+                wx, wy, ox, oy = self._layout_for_screen_center(
+                    float(anchor_global_pos.x()),
+                    float(anchor_global_pos.y()),
+                )
+                self._pos_x = wx
+                self._pos_y = wy
+                self._core_offset_x = ox
+                self._core_offset_y = oy
+                self.move(int(round(wx)), int(round(wy)))
+            self.show_outcome(
+                DonutState.ERROR,
+                "Unsupported format",
+                "",
+                auto_hide_ms=1400,
+            )
+            return False
+
+        was_visible = (
+            self.isVisible()
+            and not self._dismissing
+            and not self._waiting_for_drag
+            and self._state != DonutState.IDLE
+        )
+        self._dismissing = False
+        self._waiting_for_drag = False
+        self._painter_appear_fade = False
+        self._empty_drag_timer.stop()
+        self._dismiss_anim.stop()
+        self._hide_timer.stop()
+        self._manual_pinned = False
+        self._awaiting_custom_input = False
+        self._pending_custom_paths = []
+        self._clear_core_drag_state()
+        self._clear_reposition_state()
+
+        total_sz = 0
+        has_media = False
+        for p in clean_paths:
+            try:
+                sfx = p.suffix.lower()
+                if sfx in (
+                    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".flv",
+                    ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".flac",
+                ):
+                    has_media = True
+                if p.exists() and p.is_file():
+                    total_sz += p.stat().st_size
+            except Exception:
+                pass
+
+        if len(clean_paths) == 1:
+            ext = clean_paths[0].suffix.lstrip(".").upper() or "FILE"
+            file_label = f"1 × {ext}"
+        else:
+            file_label = f"{len(clean_paths)} files"
+
+        self._file_selection_mode = True
+        self._pending_selection_paths = clean_paths
+        self._selection_press_pos = None
+        self._hover_file_label = file_label
+        self._drag_active = True
+        self._hover_count = len(clean_paths)
+        self._hover_file_size = total_sz if total_sz > 0 else None
+        self._modifier_action = None
+        self._hovered_segment_index = None
+        self._hovered_branch_index = None
+        self._hovered_action_index = None
+        self._center_cancel_hovered = False
+        self._center_cancel_weight = 0.0
+        self._branch_open = False
+        self._branch_anim.stop()
+        self._branch_progress = 0.0
+        self._action_anim.stop()
+        self._action_progress = 0.0
+        self._action_hover_weights = [0.0] * len(self._action_wings)
+        self.set_file_category("media" if has_media else "image")
+
+        self._state = DonutState.HOVER_READY
+        self._scale_target = 1.08
+
+        if not self._embedded:
+            if anchor_global_pos is not None:
+                wx, wy, ox, oy = self._layout_for_screen_center(
+                    float(anchor_global_pos.x()),
+                    float(anchor_global_pos.y()),
+                )
+                self._pos_x = wx
+                self._pos_y = wy
+                self._core_offset_x = ox
+                self._core_offset_y = oy
+                self.move(int(round(wx)), int(round(wy)))
+            else:
+                self._core_offset_x = 0.0
+                self._core_offset_y = 0.0
+                self._snap_to_cursor(initial=True)
+
+        self.expand_radial_ring()
+        self._refresh_hover_labels()
+        self._update_hit_mask(force=True)
+        if not was_visible:
+            self._scale_current = 0.72
+            self.show()
+            self.raise_()
+            self._start_appear_animation()
+        else:
+            self._set_overlay_opacity(1.0)
+            self.raise_()
+
+        self._last_tick_time = time.monotonic()
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
+        self.update()
+        if not was_visible:
+            self.visibility_changed.emit(True)
+        return True
+
     def set_compressing(self, progress: int = 0, label: Optional[str] = None) -> None:
         """Transition donut into compressing progress ring state."""
         was_visible = (
@@ -1251,6 +1404,10 @@ class DonutOverlay(QWidget):
         self._hide_timer.stop()
         self._drag_active = False
         self._awaiting_custom_input = False
+        self._file_selection_mode = False
+        self._pending_selection_paths = []
+        self._selection_press_pos = None
+        self._hover_file_label = None
         self._hovered_segment_index = None
         self._hovered_branch_index = None
         self._hovered_action_index = None
@@ -1314,6 +1471,10 @@ class DonutOverlay(QWidget):
         self._state = state
         self._drag_active = False
         self._awaiting_custom_input = False
+        self._file_selection_mode = False
+        self._pending_selection_paths = []
+        self._selection_press_pos = None
+        self._hover_file_label = None
         self._hovered_segment_index = None
         self._hovered_branch_index = None
         self._hovered_action_index = None
@@ -1384,6 +1545,10 @@ class DonutOverlay(QWidget):
             except Exception:
                 pass
         self._pending_custom_paths = []
+        self._pending_selection_paths = []
+        self._file_selection_mode = False
+        self._selection_press_pos = None
+        self._hover_file_label = None
         self._awaiting_custom_input = False
         self._state = DonutState.IDLE
         self._manual_pinned = False
@@ -1944,10 +2109,18 @@ class DonutOverlay(QWidget):
 
         angle_deg = (math.degrees(math.atan2(dy, dx)) + 90.0) % 360.0
         primaries, _, _ = self._compute_petal_geometries()
+        expanding = (
+            self._file_selection_mode
+            or (
+                self._radial_anim.state() == QPropertyAnimation.Running
+                and self._radial_anim.endValue() == 1.0
+            )
+        )
+        full_outer_reach = (self._CORE_RADIUS + self._CORE_THICKNESS * 0.55 + 62.0) * s
         for geom in primaries:
             # Allow slightly forgiving hit envelope around painted primary petals
             r_min = max(inner_hit, geom.r_in - 4.0 * s)
-            r_max = geom.r_out + 14.0 * s
+            r_max = max(geom.r_out + 14.0 * s, full_outer_reach + 14.0 * s if expanding else 0.0)
             if r_min <= dist <= r_max:
                 delta = ((angle_deg - geom.mid_cw_deg + 180.0) % 360.0) - 180.0
                 if abs(delta) <= (geom.span_deg / 2.0) + 3.0:
@@ -2071,6 +2244,31 @@ class DonutOverlay(QWidget):
 
     def _refresh_hover_labels(self) -> None:
         seg = self.hovered_segment
+        if self._file_selection_mode:
+            if seg is not None:
+                self._status_title = seg.label
+                if seg.is_custom and (seg.force_prompt or not self._custom_configured):
+                    self._status_subtitle = "Click → Set size…"
+                elif seg.has_branch:
+                    self._status_subtitle = "Choose"
+                elif self._hover_file_size is not None and seg.target_bytes is not None:
+                    if seg.target_bytes < self._hover_file_size:
+                        pct = int(round((1.0 - seg.target_bytes / float(self._hover_file_size)) * 100))
+                        self._status_subtitle = f"Click → {seg.label} (-{pct}%)"
+                    else:
+                        self._status_subtitle = f"Click → {seg.label}"
+                else:
+                    self._status_subtitle = f"Click → {seg.label}"
+            elif self._center_cancel_hovered:
+                self._status_title = "Cancel"
+                self._status_subtitle = "Click / Esc"
+            else:
+                self._status_title = self._hover_file_label or (
+                    f"{self._hover_count} file" if self._hover_count == 1 else f"{self._hover_count} files"
+                )
+                self._status_subtitle = "Click target\nEsc to close"
+            return
+
         if seg is not None:
             self._status_title = seg.label
             if seg.is_custom and (seg.force_prompt or not self._custom_configured):
@@ -2256,7 +2454,12 @@ class DonutOverlay(QWidget):
         # Never expand radial target options on casual cursor hover; only respond when
         # a file drag session is actively in progress.
         if self._state in (DonutState.SUMMONED, DonutState.HOVER_READY):
-            if self._drag_active:
+            if self._file_selection_mode:
+                pos = event.pos()
+                if self._radial_progress < 0.05:
+                    self.expand_radial_ring()
+                self.select_segment_at(pos.x(), pos.y())
+            elif self._drag_active:
                 pos = event.pos()
                 cx, cy = self._core_center()
                 dist = math.hypot(pos.x() - cx, pos.y() - cy)
@@ -2585,6 +2788,14 @@ class DonutOverlay(QWidget):
             event.accept()
             return
 
+        if self._file_selection_mode and event.button() == Qt.LeftButton and self._state in (
+            DonutState.SUMMONED,
+            DonutState.HOVER_READY,
+        ):
+            self._selection_press_pos = event.pos()
+            event.accept()
+            return
+
         if (
             self._drag_active
             and event.button() == Qt.LeftButton
@@ -2599,9 +2810,71 @@ class DonutOverlay(QWidget):
                 return
         super().mousePressEvent(event)
 
+    def _submit_file_selection_at(self, pos: QPoint, modifiers: Qt.KeyboardModifiers = Qt.NoModifier) -> None:
+        """Handle clicking a radial petal or center cancel during Choose Files selection."""
+        if not self._file_selection_mode:
+            return
+        if self.is_center_cancel_at(pos.x(), pos.y()):
+            self.cancel_and_dismiss()
+            return
+
+        chosen_seg = self.select_segment_at(pos.x(), pos.y())
+        if chosen_seg is None:
+            return
+        if chosen_seg.has_branch and self._hovered_branch_index is None:
+            self._set_branch_open(True)
+            self._refresh_hover_labels()
+            self.update()
+            return
+
+        paths = list(self._pending_selection_paths)
+        self._file_selection_mode = False
+        self._pending_selection_paths = []
+        self._selection_press_pos = None
+        self._hover_file_label = None
+        self._drag_active = False
+
+        if not paths:
+            self.hide_overlay()
+            return
+
+        if chosen_seg.is_custom and (chosen_seg.force_prompt or not self._custom_configured):
+            self._pending_custom_paths = paths
+            self._awaiting_custom_input = True
+            self.custom_prompt_started.emit()
+            self.collapse_radial_ring()
+            self._status_title = "Custom"
+            self._status_subtitle = "Enter size"
+            self.update()
+            QTimer.singleShot(0, self._prompt_custom_target_for_drop)
+            return
+
+        copy_clipboard = bool(modifiers & Qt.ShiftModifier)
+        replace_original = bool(modifiers & Qt.AltModifier)
+        drop_override = chosen_seg.to_drop_override()
+        drop_override.copy_to_clipboard = copy_clipboard
+        drop_override.replace_original = replace_original
+
+        self.set_compressing(5, chosen_seg.label)
+        self.files_dropped_with_override.emit(paths, drop_override)
+        self.files_dropped.emit(paths)
+
     def mouseReleaseEvent(self, event) -> None:
         if self._waiting_for_drag:
             event.ignore()
+            return
+        if self._file_selection_mode and event.button() == Qt.LeftButton and self._state in (
+            DonutState.SUMMONED,
+            DonutState.HOVER_READY,
+        ):
+            self._selection_press_pos = None
+            mods = (
+                event.modifiers()
+                if hasattr(event, "modifiers")
+                else QApplication.keyboardModifiers()
+            )
+            self._submit_file_selection_at(event.pos(), mods)
+            event.accept()
             return
         if self._repositioning and event.button() == Qt.LeftButton:
             self._finish_reposition()
@@ -2619,6 +2892,15 @@ class DonutOverlay(QWidget):
 
     def leaveEvent(self, event) -> None:
         if self._repositioning or self._core_drag_pressing or self._action_drag_active:
+            super().leaveEvent(event)
+            return
+        if self._file_selection_mode and self._state in (DonutState.SUMMONED, DonutState.HOVER_READY):
+            self._hovered_segment_index = None
+            self._hovered_branch_index = None
+            self._center_cancel_hovered = False
+            self._set_branch_open(False)
+            self._refresh_hover_labels()
+            self.update()
             super().leaveEvent(event)
             return
         if self._state in (DonutState.SUMMONED, DonutState.HOVER_READY, DonutState.UNSUPPORTED):
@@ -3616,9 +3898,9 @@ class DonutOverlay(QWidget):
         elif self._state == DonutState.SUCCESS:
             ring_primary = QColor("#10b981")
             ring_secondary = QColor("#34d399")
-            glow_color = QColor(16, 185, 129, 100)
-            center_bg = QColor(15, 29, 25, 238)
-            text_color = QColor("#ecfdf5")
+            glow_color = QColor(16, 185, 129, 120) if not self._status_title else QColor(16, 185, 129, 100)
+            center_bg = QColor(5, 150, 105, 246) if not self._status_title else QColor(15, 29, 25, 238)
+            text_color = QColor("#ffffff") if not self._status_title else QColor("#ecfdf5")
         elif self._state == DonutState.WARNING:
             ring_primary = QColor("#f59e0b")
             ring_secondary = QColor("#fbbf24")
@@ -3709,7 +3991,7 @@ class DonutOverlay(QWidget):
             path.moveTo(cx - 12 * s, cy + 1 * s)
             path.lineTo(cx - 3 * s, cy + 10 * s)
             path.lineTo(cx + 13 * s, cy - 8 * s)
-            painter.setPen(QPen(text_color, 3.5 * s, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            painter.setPen(QPen(text_color, 3.8 * s, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
             painter.drawPath(path)
         else:
             # Compute inner text layout against the minimum pulse radius so

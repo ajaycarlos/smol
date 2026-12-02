@@ -92,6 +92,7 @@ fi
 cat > "$APPDIR/AppRun" <<'APPRUN'
 #!/bin/bash
 HERE="$(dirname "$(readlink -f "${0}")")"
+export LD_LIBRARY_PATH_ORIG="${LD_LIBRARY_PATH:-}"
 exec "$HERE/usr/bin/smol" "$@"
 APPRUN
 chmod +x "$APPDIR/AppRun"
@@ -110,7 +111,7 @@ cat > "$APPDIR/usr/share/metainfo/smol.appdata.xml" <<EOF
     <p>A lightweight, 100% offline desktop file-compression utility built around
     a floating radial donut target for images, PDFs, Office docs, media, and ZIPs.</p>
   </description>
-  <url type="homepage">https://ajaycarlos.is-a.dev</url>
+  <url type="homepage">https://github.com/ajaycarlos/smol</url>
   <provides>
     <binary>smol</binary>
   </provides>
