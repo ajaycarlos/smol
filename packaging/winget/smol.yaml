@@ -24,7 +24,7 @@ Installers:
   - Architecture: x64
     InstallerType: inno
     InstallerUrl: https://github.com/ajaycarlos/smol/releases/download/v6.0.0/SMOL-6.0.0-Setup.exe
-    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+    InstallerSha256: 847B6CCA71109621E8C960AE2511E97DE1B474A70FEA6395E3114C81C82458CE
     Scope: user
 ManifestType: singleton
 ManifestVersion: 1.6.0
