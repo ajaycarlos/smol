@@ -26,7 +26,6 @@ modules:
       - --disable-cups
       - --disable-dbus
       - --disable-gtk
-      - --with-system-libtiff
       - --with-drivers=FILES
     cleanup:
       - /include
