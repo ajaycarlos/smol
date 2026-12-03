@@ -202,6 +202,11 @@ if [[ -n "$GPG_KEY" ]]; then
         exit 1
     fi
 
+    if ! gpg --batch --list-secret-keys "$GPG_KEY" >/dev/null 2>&1; then
+        echo "Error: GPG secret key '$GPG_KEY' not found in keyring (GNUPGHOME=${GNUPGHOME:-default})." >&2
+        exit 1
+    fi
+
     GPG_OPTS=(--batch --yes --pinentry-mode loopback)
     if [[ -n "${GPG_PASSPHRASE:-}" ]]; then
         GPG_OPTS+=(--passphrase-fd 0)
