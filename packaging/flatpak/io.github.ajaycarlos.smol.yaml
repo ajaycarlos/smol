@@ -23,6 +23,7 @@ modules:
     buildsystem: autotools
     config-opts:
       - --enable-dynamic
+      - --disable-hidden-visibility
       - --disable-cups
       - --disable-dbus
       - --disable-gtk
@@ -38,6 +39,18 @@ modules:
       - type: archive
         url: https://github.com/ArtifexSoftware/ghostpdl-downloads/releases/download/gs10080/ghostscript-10.08.0.tar.xz
         sha256: c20492bc8ebb96c87fa2e52a0926e1cda8cde95d66145e018ac713fed5da38cf
+
+  - name: python3-pybind11
+    buildsystem: simple
+    build-commands:
+      - pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}"
+        --prefix=${FLATPAK_DEST} --no-build-isolation pybind11
+    cleanup:
+      - '*'
+    sources:
+      - type: file
+        url: https://files.pythonhosted.org/packages/33/fd/8762f7ee3e4e4be6d1d846cffb4916dd9bb02b2f800d3603718a0efe494c/pybind11-3.1.0-py3-none-any.whl
+        sha256: b8488090f8acffbcb6b5d6a85571a6827a0a2981ffb75e5a0b27b87c4a6b7dd0
 
   - name: python3-pillow
     buildsystem: simple
@@ -56,17 +69,17 @@ modules:
         --prefix=${FLATPAK_DEST} --no-build-isolation pynput
     sources:
       - type: file
-        url: https://files.pythonhosted.org/packages/94/e7/b2c673351809dca68a0e064b6af791aa332cf192da575fd474ed7d6f16a2/six-1.17.0.tar.gz
-        sha256: ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81
+        url: https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl
+        sha256: 4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
       - type: file
-        url: https://files.pythonhosted.org/packages/86/f5/8c0653e5bb54e0cbdfe27bf32d41f27bc4e12faa8742778c17f2a71be2c0/python-xlib-0.33.tar.gz
-        sha256: 55af7906a2c75ce6cb280a584776080602444f75815a7aff4d287bb2d7018b32
+        url: https://files.pythonhosted.org/packages/fc/b8/ff33610932e0ee81ae7f1269c890f697d56ff74b9f5b2ee5d9b7fa2c5355/python_xlib-0.33-py2.py3-none-any.whl
+        sha256: c3534038d42e0df2f1392a1b30a15a4ff5fdc2b86cfa94f072bf11b10a164398
       - type: file
         url: https://files.pythonhosted.org/packages/2e/07/eb30593524303d1367f0dc00c1c66582c994dba412a47751e34bad9fa29b/evdev-2.0.0.tar.gz
         sha256: 442fb3f4c8dfc9e61e901133c356220c02d663eca8f34722e0cecdd637eba504
       - type: file
-        url: https://files.pythonhosted.org/packages/86/c6/e2d415610cfbc78308bee44218a46124aaa3301b1df08814df819b2254a1/pynput-1.8.2.tar.gz
-        sha256: f493c87157cd3861b4468f7f896857051762f44ed26f1b641e7cc5840a457087
+        url: https://files.pythonhosted.org/packages/6d/98/bbeb760852adb27f166ce1617f0e51aabb15f21b1e60ea703f2aed3c78ac/pynput-1.8.2-py2.py3-none-any.whl
+        sha256: 8cc38cf13a6ab2749cb375678be8a0fd705d7ce49c8001ff5db4007a723bbef1
 
   - name: smol
     buildsystem: simple
@@ -95,7 +108,7 @@ modules:
       - install -Dm644 assets/icons/smol_app_icon_256.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/io.github.ajaycarlos.smol.png
       - install -Dm644 assets/icons/smol_app_icon.png ${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/io.github.ajaycarlos.smol.png
       - install -Dm644 assets/icons/smol_mark.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/io.github.ajaycarlos.smol.svg
-      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/io.github.ajaycarlos.smol/LICENSE
+      - if [ -f LICENSE ]; then install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/io.github.ajaycarlos.smol/LICENSE; fi
     sources:
       - type: archive
         url: https://github.com/ajaycarlos/smol/archive/refs/tags/v6.0.0.tar.gz
