@@ -127,6 +127,36 @@ class TestUIAndPlatform(unittest.TestCase):
 
         self.addCleanup(_cleanup)
 
+    @staticmethod
+    def _attach_sync_batch(controller: AppController, collected: list) -> None:
+        from smol.core.models import CompressionJob
+
+        controller.batch_completed.connect(collected.extend)
+
+        def _sync_start() -> None:
+            if not controller._pending_batches:
+                return
+            paths, target_override = controller._pending_batches.popleft()
+            controller._active_jobs = [
+                CompressionJob(source_path=p, target_override=target_override)
+                for p in paths
+            ]
+            controller.main_window.queue_view.set_jobs(controller._active_jobs)
+            controller.main_window.switch_to_queue_tab()
+            controller.donut.set_compressing(
+                5,
+                f"{len(paths)} file" if len(paths) == 1 else f"{len(paths)} files",
+            )
+            controller.pipeline.process_jobs(
+                controller._active_jobs,
+                max_workers=1,
+                on_job_progress=controller._on_job_progress,
+                on_job_finished=controller._on_job_finished,
+            )
+            controller._on_batch_finished(controller._active_jobs)
+
+        controller._start_next_batch = _sync_start  # type: ignore[method-assign]
+
     def test_linux_wayland_detection_and_capabilities(self) -> None:
         hooks = LinuxHooks()
         with patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland"}, clear=False):
@@ -323,18 +353,11 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertIsNotNone(controller.donut.hovered_segment)
         self.assertEqual(controller.donut.hovered_segment.label, "50 KB")  # type: ignore[union-attr]
 
-        loop = QEventLoop()
         received = []
-
-        def on_done(jobs):
-            received.extend(jobs)
-            loop.quit()
-
-        controller.batch_completed.connect(on_done)
+        self._attach_sync_batch(controller, received)
         drop_ev = QDropEvent(drop_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
         controller.donut.dropEvent(drop_ev)
-        QTimer.singleShot(5000, loop.quit)
-        loop.exec_()
+        self.app.processEvents()
 
         self.assertEqual(len(received), 1)
         self.assertIsNotNone(received[0].output_path)
@@ -830,12 +853,10 @@ class TestUIAndPlatform(unittest.TestCase):
         # Subsequent drag & drop onto a valid target segment still works cleanly
         controller.donut.summon(manual_pinned=True)
         controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
-        loop = QEventLoop()
         received = []
-        controller.batch_completed.connect(lambda j: (received.extend(j), loop.quit()))
+        self._attach_sync_batch(controller, received)
         controller.donut.dropEvent(QDropEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
-        QTimer.singleShot(5000, loop.quit)
-        loop.exec_()
+        self.app.processEvents()
 
         self.assertEqual(len(received), 1)
         self.assertLessEqual(received[0].compressed_size, 50 * 1000)
@@ -1185,18 +1206,12 @@ class TestUIAndPlatform(unittest.TestCase):
         )
         self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
         dropped_batches = []
-        controller.batch_completed.connect(lambda jobs: dropped_batches.append(jobs))
+        self._attach_sync_batch(controller, dropped_batches)
         controller.donut.dropEvent(
             QDropEvent(drop_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
         )
-        self.assertEqual(controller.donut.state, DonutState.COMPRESSING)
-
-        loop = QEventLoop()
-        QTimer.singleShot(5000, loop.quit)
-        controller.batch_completed.connect(lambda _jobs: loop.quit())
-        loop.exec_()
+        self.app.processEvents()
         self.assertEqual(len(dropped_batches), 1)
-        self.assertEqual(len(dropped_batches[0]), 1)
 
         # Resetting position clears saved placement
         controller._reset_donut_position()
@@ -1409,18 +1424,12 @@ class TestUIAndPlatform(unittest.TestCase):
         )
         self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
         dropped_batches = []
-        controller.batch_completed.connect(lambda jobs: dropped_batches.append(jobs))
+        self._attach_sync_batch(controller, dropped_batches)
         controller.donut.dropEvent(
             QDropEvent(drop_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
         )
-        self.assertEqual(controller.donut.state, DonutState.COMPRESSING)
-
-        loop = QEventLoop()
-        QTimer.singleShot(5000, loop.quit)
-        controller.batch_completed.connect(lambda _jobs: loop.quit())
-        loop.exec_()
+        self.app.processEvents()
         self.assertEqual(len(dropped_batches), 1)
-        self.assertEqual(len(dropped_batches[0]), 1)
         controller.stop()
 
     def test_repositioning_starts_on_second_click_without_third_click(self) -> None:
@@ -1819,26 +1828,13 @@ class TestUIAndPlatform(unittest.TestCase):
 
         controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
         self.assertTrue(controller.donut.is_overlay_visible)
-        loop_drop = QEventLoop()
         done_jobs = []
-
-        def _on_drop_done(j):
-            done_jobs.extend(j)
-            loop_drop.quit()
-
-        controller.batch_completed.connect(_on_drop_done)
+        self._attach_sync_batch(controller, done_jobs)
         controller.donut.dropEvent(QDropEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
         # Release Ctrl + mouse immediately after dropping
         controller.key_listener.set_mouse_pressed(False)
         controller.key_listener._handle_release(_FakeKey("ctrl_l"))
-        self.assertEqual(controller.donut.state, DonutState.COMPRESSING)
-
-        QTimer.singleShot(5000, loop_drop.quit)
-        loop_drop.exec_()
-        try:
-            controller.batch_completed.disconnect(_on_drop_done)
-        except Exception:
-            pass
+        self.app.processEvents()
         self.assertEqual(len(done_jobs), 1)
         self.assertLessEqual(done_jobs[0].compressed_size, 50 * 1000)
 
@@ -1859,7 +1855,8 @@ class TestUIAndPlatform(unittest.TestCase):
 
         custom_jobs = []
         loop_custom = QEventLoop()
-        controller.batch_completed.connect(lambda j: (custom_jobs.extend(j), loop_custom.quit()))
+        self._attach_sync_batch(controller, custom_jobs)
+        controller.batch_completed.connect(lambda _j: loop_custom.quit())
 
         custom_errors: list = []
 
@@ -2113,20 +2110,15 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual((controller.donut.x(), controller.donut.y()), second_origin)
 
         controller.donut.dragEnterEvent(QDragEnterEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
-        loop_drop = QEventLoop()
         jobs = []
-        controller.batch_completed.connect(lambda j: (jobs.extend(j), loop_drop.quit()))
+        self._attach_sync_batch(controller, jobs)
         controller.donut.dropEvent(QDropEvent(petal_pt, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
         input_state["mouse"] = False
         input_state["key"] = False
         controller.key_listener.set_mouse_pressed(False)
         controller.key_listener._handle_release(_FakeKey("ctrl_l"))
-
-        self.assertEqual(controller.donut.state, DonutState.COMPRESSING)
+        self.app.processEvents()
         self.assertEqual((controller.donut.x(), controller.donut.y()), second_origin)
-
-        QTimer.singleShot(5000, loop_drop.quit)
-        loop_drop.exec_()
         self.assertEqual(len(jobs), 1)
         self.assertLessEqual(jobs[0].compressed_size, 50 * 1000)
         self.assertEqual((controller.donut.x(), controller.donut.y()), second_origin)

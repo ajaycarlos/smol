@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from PyQt5.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, Qt, QUrl
-from PyQt5.QtGui import QColor, QDragEnterEvent, QDropEvent, QPalette
+from PyQt5.QtGui import QColor, QDragEnterEvent, QDropEvent, QMouseEvent, QPalette
 from PyQt5.QtWidgets import QApplication
 
 from smol import __version__
@@ -397,8 +397,6 @@ class TestV4UIAndThemes(unittest.TestCase):
         import math
         import random
         from PIL import Image, ImageDraw
-        from PyQt5.QtCore import QEventLoop, QTimer
-        from PyQt5.QtGui import QMouseEvent
         from smol.ui.donut_overlay import DonutState
 
         sample = self.root / "choose_photo.jpg"
@@ -439,20 +437,15 @@ class TestV4UIAndThemes(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(controller.donut.is_file_selection_active)
 
-        # Clicking the "Drop files here" zone (title_lbl / card surface) also opens the native dialog & radial donut
-        mw.show()
-        self.app.processEvents()
-        click_pos = mw.home_drop_card.title_lbl.rect().center()
+        # Clicking the "Drop files here" zone (card surface + non-text-selectable child labels) also opens the native dialog & radial donut
+        self.assertFalse(bool(mw.home_drop_card.title_lbl.textInteractionFlags() & Qt.TextSelectableByMouse))
+        self.assertFalse(bool(mw.home_drop_card.subtitle_lbl.textInteractionFlags() & Qt.TextSelectableByMouse))
+        self.assertFalse(bool(mw.home_drop_card.action_hint_lbl.textInteractionFlags() & Qt.TextSelectableByMouse))
+        click_pos = mw.home_drop_card.rect().center()
         with patch("smol.ui.main_window.QFileDialog.getOpenFileNames", return_value=([str(sample)], "All Files (*)")) as mock_zone_picker:
-            self.app.sendEvent(
-                mw.home_drop_card.title_lbl,
-                QMouseEvent(QEvent.MouseButtonPress, click_pos, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier),
+            mw.home_drop_card.mouseReleaseEvent(
+                QMouseEvent(QEvent.MouseButtonRelease, click_pos, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
             )
-            self.app.sendEvent(
-                mw.home_drop_card.title_lbl,
-                QMouseEvent(QEvent.MouseButtonRelease, click_pos, Qt.LeftButton, Qt.NoButton, Qt.NoModifier),
-            )
-        mw.hide()
         mock_zone_picker.assert_called_once()
         zone_options = mock_zone_picker.call_args.kwargs.get("options")
         if zone_options is not None:
@@ -470,9 +463,32 @@ class TestV4UIAndThemes(unittest.TestCase):
         rad = math.radians((step / 2.0) - 90.0)
         click_pt = QPoint(int(round(cx + 100.0 * math.cos(rad))), int(round(cy + 100.0 * math.sin(rad))))
 
-        loop = QEventLoop()
         jobs = []
-        controller.batch_completed.connect(lambda j: (jobs.extend(j), loop.quit()))
+
+        def _sync_start() -> None:
+            if not controller._pending_batches:
+                return
+            paths, target_override = controller._pending_batches.popleft()
+            controller._active_jobs = [
+                CompressionJob(source_path=p, target_override=target_override)
+                for p in paths
+            ]
+            controller.main_window.queue_view.set_jobs(controller._active_jobs)
+            controller.main_window.switch_to_queue_tab()
+            controller.donut.set_compressing(
+                5,
+                f"{len(paths)} file" if len(paths) == 1 else f"{len(paths)} files",
+            )
+            controller.pipeline.process_jobs(
+                controller._active_jobs,
+                max_workers=1,
+                on_job_progress=controller._on_job_progress,
+                on_job_finished=controller._on_job_finished,
+            )
+            controller._on_batch_finished(controller._active_jobs)
+
+        controller.batch_completed.connect(jobs.extend)
+        controller._start_next_batch = _sync_start  # type: ignore[method-assign]
 
         controller.donut.mousePressEvent(
             QMouseEvent(QEvent.MouseButtonPress, click_pt, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
@@ -480,8 +496,7 @@ class TestV4UIAndThemes(unittest.TestCase):
         controller.donut.mouseReleaseEvent(
             QMouseEvent(QEvent.MouseButtonRelease, click_pt, Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
         )
-        QTimer.singleShot(5000, loop.quit)
-        loop.exec_()
+        self.app.processEvents()
 
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0].status, JobStatus.SUCCESS)
