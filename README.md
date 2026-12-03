@@ -98,7 +98,7 @@ sudo apt install smol
 ### Package Managers
 - **Winget (Windows)**: Manifest template located at `packaging/winget/smol.yaml`
 - **Scoop (Windows)**: Manifest template located at `packaging/scoop/smol.json`
-- **Flatpak (Linux)**: Manifest located at `packaging/flatpak/com.github.ajaycarlos.smol.yaml`
+- **Flatpak (Linux)**: Manifest located at `packaging/flatpak/io.github.ajaycarlos.smol.yaml`
 - **AUR (Arch Linux)**: PKGBUILD template located at `packaging/aur/PKGBUILD`
 
 ### OS Context Menu Integration

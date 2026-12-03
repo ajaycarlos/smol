@@ -507,7 +507,7 @@ class TestUninstallerAndAssets(unittest.TestCase):
         self.assertIn("index.theme", build_appimage_sh)
 
         # 4. Flatpak and AUR manifests point to valid icon paths
-        flatpak_yaml = (repo_root / "packaging" / "flatpak" / "com.github.ajaycarlos.smol.yaml").read_text(encoding="utf-8")
+        flatpak_yaml = (repo_root / "packaging" / "flatpak" / "io.github.ajaycarlos.smol.yaml").read_text(encoding="utf-8")
         self.assertNotIn("src/smol/assets/icons/smol.png", flatpak_yaml)
         self.assertIn("assets/icons/smol_app_icon_256.png", flatpak_yaml)
 

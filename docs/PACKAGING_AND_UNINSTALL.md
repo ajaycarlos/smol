@@ -39,9 +39,9 @@ git push origin v6.0.0
   ```
 
 ### Linux Package Managers
-- **Flatpak**: Manifest is located in `packaging/flatpak/com.github.ajaycarlos.smol.yaml`.
+- **Flatpak**: Manifest is located in `packaging/flatpak/io.github.ajaycarlos.smol.yaml`.
   ```bash
-  flatpak-builder --user --install --force-clean build-dir packaging/flatpak/com.github.ajaycarlos.smol.yaml
+  flatpak-builder --user --install --force-clean build-dir packaging/flatpak/io.github.ajaycarlos.smol.yaml
   ```
 - **AUR (Arch Linux)**: PKGBUILD is located in `packaging/aur/PKGBUILD`.
   ```bash

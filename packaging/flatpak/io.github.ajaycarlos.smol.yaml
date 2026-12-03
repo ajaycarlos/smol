@@ -1,4 +1,4 @@
-app-id: com.github.ajaycarlos.smol
+app-id: io.github.ajaycarlos.smol
 runtime: org.kde.Platform
 runtime-version: '5.15-25.08'
 sdk: org.kde.Sdk
@@ -83,22 +83,23 @@ modules:
         exec python3 -m smol.main "$@"
         EOF
         chmod 755 ${FLATPAK_DEST}/bin/smol
-      - install -Dm644 build/linux/smol.desktop ${FLATPAK_DEST}/share/applications/com.github.ajaycarlos.smol.desktop
-      - sed -i 's|^Icon=.*|Icon=com.github.ajaycarlos.smol|' ${FLATPAK_DEST}/share/applications/com.github.ajaycarlos.smol.desktop
-      - install -Dm644 com.github.ajaycarlos.smol.metainfo.xml ${FLATPAK_DEST}/share/metainfo/com.github.ajaycarlos.smol.metainfo.xml
+      - install -Dm644 build/linux/smol.desktop ${FLATPAK_DEST}/share/applications/io.github.ajaycarlos.smol.desktop
+      - sed -i 's|^Icon=.*|Icon=io.github.ajaycarlos.smol|' ${FLATPAK_DEST}/share/applications/io.github.ajaycarlos.smol.desktop
+      - install -Dm644 io.github.ajaycarlos.smol.metainfo.xml ${FLATPAK_DEST}/share/metainfo/io.github.ajaycarlos.smol.metainfo.xml
       - |
-        for sz in 16 24 32 48 64 128 256; do
+        for sz in 16 24 32 48 64 128; do
           if [ -f "assets/icons/smol_app_icon_${sz}.png" ]; then
             install -Dm644 "assets/icons/smol_app_icon_${sz}.png" \
-              "${FLATPAK_DEST}/share/icons/hicolor/${sz}x${sz}/apps/com.github.ajaycarlos.smol.png"
+              "${FLATPAK_DEST}/share/icons/hicolor/${sz}x${sz}/apps/io.github.ajaycarlos.smol.png"
           fi
         done
-      - install -Dm644 assets/icons/smol_app_icon.png ${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/com.github.ajaycarlos.smol.png
-      - install -Dm644 assets/icons/smol_mark.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/com.github.ajaycarlos.smol.svg
-      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/com.github.ajaycarlos.smol/LICENSE
+      - install -Dm644 assets/icons/smol_app_icon_256.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/io.github.ajaycarlos.smol.png
+      - install -Dm644 assets/icons/smol_app_icon.png ${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/io.github.ajaycarlos.smol.png
+      - install -Dm644 assets/icons/smol_mark.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/io.github.ajaycarlos.smol.svg
+      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/io.github.ajaycarlos.smol/LICENSE
     sources:
       - type: archive
         url: https://github.com/ajaycarlos/smol/archive/refs/tags/v6.0.0.tar.gz
         sha256: f3748d9944622459f8caa5d4784aeb7960ecbb770c719d28fa0e9cf337e5e2d9
       - type: file
-        path: com.github.ajaycarlos.smol.metainfo.xml
+        path: io.github.ajaycarlos.smol.metainfo.xml
