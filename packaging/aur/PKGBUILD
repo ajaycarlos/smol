@@ -1,48 +1,67 @@
 # Owner: ajaycarlos <https://buymeacoffee.com/ajaycarlos>
-pkgname=smol-bin
+# Maintainer: ajaycarlos <https://buymeacoffee.com/ajaycarlos>
+pkgname=smol
 pkgver=6.0.0
 pkgrel=1
 pkgdesc="Hold. Drag. Drop. Smol."
-arch=('x86_64')
+arch=('any')
 url="https://github.com/ajaycarlos/smol"
 license=('MIT')
-depends=('ghostscript' 'ffmpeg')
-provides=('smol')
-conflicts=('smol')
-source_x86_64=("https://github.com/ajaycarlos/smol/releases/download/v${pkgver}/smol-${pkgver}-linux-x86_64.tar.gz")
-sha256sums_x86_64=('SKIP')
+depends=(
+    'python'
+    'python-pyqt5'
+    'python-pillow'
+    'python-pynput'
+    'python-xlib'
+)
+optdepends=(
+    'ghostscript: PDF compression support'
+    'ffmpeg: audio and video compression support'
+)
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/ajaycarlos/smol/archive/refs/tags/v${pkgver}.tar.gz")
+sha256sums=('f3748d9944622459f8caa5d4784aeb7960ecbb770c719d28fa0e9cf337e5e2d9')
 
 package() {
-    cd "${srcdir}/smol-${pkgver}-linux-x86_64"
-    install -d "${pkgdir}/opt/smol"
-    cp -r * "${pkgdir}/opt/smol/"
+    cd "${srcdir}/${pkgname}-${pkgver}"
+
+    install -d "${pkgdir}/opt/smol/src" "${pkgdir}/opt/smol/assets"
+    cp -a src/smol "${pkgdir}/opt/smol/src/"
+    cp -a assets/. "${pkgdir}/opt/smol/assets/"
 
     install -d "${pkgdir}/usr/bin"
-    ln -sf "/opt/smol/smol" "${pkgdir}/usr/bin/smol"
+    cat > "${pkgdir}/usr/bin/smol" <<'EOF'
+#!/bin/sh
+export PYTHONPATH="/opt/smol/src${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m smol.main "$@"
+EOF
+    chmod 755 "${pkgdir}/usr/bin/smol"
 
-    install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/smol.desktop" \
+    install -Dm644 build/linux/smol.desktop \
         "${pkgdir}/usr/share/applications/smol.desktop"
-    sed -i -e 's|^Exec=.*|Exec=/opt/smol/smol|' \
+    sed -i -e 's|^Exec=.*|Exec=/usr/bin/smol|' \
         -e 's|^Icon=.*|Icon=/usr/share/icons/hicolor/256x256/apps/smol.png|' \
         "${pkgdir}/usr/share/applications/smol.desktop"
+
     for sz in 16 24 32 48 64 128 256; do
-        if [ -f "${srcdir}/smol-${pkgver}-linux-x86_64/app/_internal/assets/icons/smol_app_icon_${sz}.png" ]; then
-            install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/app/_internal/assets/icons/smol_app_icon_${sz}.png" \
+        if [ -f "assets/icons/smol_app_icon_${sz}.png" ]; then
+            install -Dm644 "assets/icons/smol_app_icon_${sz}.png" \
                 "${pkgdir}/usr/share/icons/hicolor/${sz}x${sz}/apps/smol.png"
         fi
     done
-    if [ ! -f "${pkgdir}/usr/share/icons/hicolor/256x256/apps/smol.png" ]; then
-        install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/icon.png" \
-            "${pkgdir}/usr/share/icons/hicolor/256x256/apps/smol.png"
-    fi
-    if [ -f "${srcdir}/smol-${pkgver}-linux-x86_64/app/_internal/assets/icons/smol_app_icon.png" ]; then
-        install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/app/_internal/assets/icons/smol_app_icon.png" \
+    if [ -f "assets/icons/smol_app_icon.png" ]; then
+        install -Dm644 "assets/icons/smol_app_icon.png" \
             "${pkgdir}/usr/share/icons/hicolor/512x512/apps/smol.png"
     fi
-    install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/icon.png" \
-        "${pkgdir}/usr/share/pixmaps/smol.png"
-    if [ -f "${srcdir}/smol-${pkgver}-linux-x86_64/icon.svg" ]; then
-        install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/icon.svg" \
+    if [ -f "assets/icons/smol_mark.svg" ]; then
+        install -Dm644 "assets/icons/smol_mark.svg" \
             "${pkgdir}/usr/share/icons/hicolor/scalable/apps/smol.svg"
+    fi
+    if [ -f "assets/icons/smol_app_icon_256.png" ]; then
+        install -Dm644 "assets/icons/smol_app_icon_256.png" \
+            "${pkgdir}/usr/share/pixmaps/smol.png"
+    fi
+
+    if [ -f "LICENSE" ]; then
+        install -Dm644 "LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
     fi
 }

@@ -1,0 +1,18 @@
+pkgbase = smol
+	pkgdesc = Hold. Drag. Drop. Smol.
+	pkgver = 6.0.0
+	pkgrel = 1
+	url = https://github.com/ajaycarlos/smol
+	arch = any
+	license = MIT
+	depends = python
+	depends = python-pyqt5
+	depends = python-pillow
+	depends = python-pynput
+	depends = python-xlib
+	optdepends = ghostscript: PDF compression support
+	optdepends = ffmpeg: audio and video compression support
+	source = smol-6.0.0.tar.gz::https://github.com/ajaycarlos/smol/archive/refs/tags/v6.0.0.tar.gz
+	sha256sums = f3748d9944622459f8caa5d4784aeb7960ecbb770c719d28fa0e9cf337e5e2d9
+
+pkgname = smol
