@@ -2930,6 +2930,65 @@ class TestUIAndPlatform(unittest.TestCase):
         self.assertEqual(len(controller._pending_batches), 1)
         controller.stop()
 
+    def test_linux_native_dialogs_configuration_and_offscreen_guard(self) -> None:
+        from smol.platform.linux_hooks import LinuxHooks
+
+        fake_themes_dir = self.root / "platformthemes"
+        fake_themes_dir.mkdir(parents=True, exist_ok=True)
+        (fake_themes_dir / "libqxdgdesktopportal.so").write_bytes(b"")
+
+        hooks = LinuxHooks()
+
+        # 1. Unset QT_QPA_PLATFORMTHEME on X11/Wayland activates xdgdesktopportal
+        env = {
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+        }
+        with patch.dict("os.environ", env, clear=True), patch.object(
+            LinuxHooks, "_resolve_qt_platformthemes_dir", return_value=fake_themes_dir
+        ):
+            hooks.configure_native_dialogs()
+            self.assertEqual(os.environ.get("QT_QPA_PLATFORMTHEME"), "xdgdesktopportal")
+            self.assertEqual(os.environ.get("GTK_USE_PORTAL"), "1")
+
+        # 2. Missing bundled plugin (e.g. distro sets gtk3) falls back to bundled xdgdesktopportal
+        env_gtk3 = {
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+            "QT_QPA_PLATFORMTHEME": "gtk3",
+        }
+        with patch.dict("os.environ", env_gtk3, clear=True), patch.object(
+            LinuxHooks, "_resolve_qt_platformthemes_dir", return_value=fake_themes_dir
+        ):
+            hooks.configure_native_dialogs()
+            self.assertEqual(os.environ.get("QT_QPA_PLATFORMTHEME"), "xdgdesktopportal")
+
+        # 3. Existing bundled theme plugin is preserved
+        (fake_themes_dir / "libqcustomtheme.so").write_bytes(b"")
+        env_custom = {
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+            "QT_QPA_PLATFORMTHEME": "customtheme",
+        }
+        with patch.dict("os.environ", env_custom, clear=True), patch.object(
+            LinuxHooks, "_resolve_qt_platformthemes_dir", return_value=fake_themes_dir
+        ):
+            hooks.configure_native_dialogs()
+            self.assertEqual(os.environ.get("QT_QPA_PLATFORMTHEME"), "customtheme")
+
+        # 4. Offscreen mode does not alter QT_QPA_PLATFORMTHEME
+        env_offscreen = {
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+            "QT_QPA_PLATFORM": "offscreen",
+        }
+        with patch.dict("os.environ", env_offscreen, clear=True), patch.object(
+            LinuxHooks, "_resolve_qt_platformthemes_dir", return_value=fake_themes_dir
+        ):
+            hooks.configure_native_dialogs()
+            self.assertNotIn("QT_QPA_PLATFORMTHEME", os.environ)
+
+        # 5. main.py calls configure_native_dialogs before QApplication creation
+        main_src = (Path(__file__).resolve().parents[1] / "src" / "smol" / "main.py").read_text(encoding="utf-8")
+        self.assertIn("configure_native_dialogs()", main_src)
+        self.assertLess(main_src.index("configure_native_dialogs()"), main_src.index("QApplication(sys.argv)"))
+
 
 if __name__ == "__main__":
     unittest.main()

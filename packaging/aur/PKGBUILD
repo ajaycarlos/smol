@@ -1,6 +1,6 @@
 # Owner: ajaycarlos <https://buymeacoffee.com/ajaycarlos>
 pkgname=smol-bin
-pkgver=5.0.0
+pkgver=5.5.0
 pkgrel=1
 pkgdesc="Hold. Drag. Drop. Smol."
 arch=('x86_64')
@@ -22,9 +22,23 @@ package() {
 
     install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/smol.desktop" \
         "${pkgdir}/usr/share/applications/smol.desktop"
-    sed -i 's|^Exec=.*|Exec=/opt/smol/smol|' "${pkgdir}/usr/share/applications/smol.desktop"
-    install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/icon.png" \
-        "${pkgdir}/usr/share/icons/hicolor/256x256/apps/smol.png"
+    sed -i -e 's|^Exec=.*|Exec=/opt/smol/smol|' \
+        -e 's|^Icon=.*|Icon=/usr/share/icons/hicolor/256x256/apps/smol.png|' \
+        "${pkgdir}/usr/share/applications/smol.desktop"
+    for sz in 16 24 32 48 64 128 256; do
+        if [ -f "${srcdir}/smol-${pkgver}-linux-x86_64/app/_internal/assets/icons/smol_app_icon_${sz}.png" ]; then
+            install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/app/_internal/assets/icons/smol_app_icon_${sz}.png" \
+                "${pkgdir}/usr/share/icons/hicolor/${sz}x${sz}/apps/smol.png"
+        fi
+    done
+    if [ ! -f "${pkgdir}/usr/share/icons/hicolor/256x256/apps/smol.png" ]; then
+        install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/icon.png" \
+            "${pkgdir}/usr/share/icons/hicolor/256x256/apps/smol.png"
+    fi
+    if [ -f "${srcdir}/smol-${pkgver}-linux-x86_64/app/_internal/assets/icons/smol_app_icon.png" ]; then
+        install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/app/_internal/assets/icons/smol_app_icon.png" \
+            "${pkgdir}/usr/share/icons/hicolor/512x512/apps/smol.png"
+    fi
     install -Dm644 "${srcdir}/smol-${pkgver}-linux-x86_64/icon.png" \
         "${pkgdir}/usr/share/pixmaps/smol.png"
     if [ -f "${srcdir}/smol-${pkgver}-linux-x86_64/icon.svg" ]; then

@@ -40,6 +40,10 @@ class PlatformHooksBase(ABC):
         """Configure OS DPI awareness before UI initialization if applicable."""
         return None
 
+    def configure_native_dialogs(self) -> None:
+        """Configure native OS file/folder dialog integration before QApplication creation."""
+        return None
+
     @abstractmethod
     def get_capabilities(self) -> PlatformCapabilities:
         """Return platform capability diagnostics and plain-language notes."""

@@ -13,7 +13,8 @@ PIXMAPS_DIR="$DATA_HOME/pixmaps"
 
 echo "Installing SMOL to $APP_DIR..."
 rm -rf "$APP_DIR"
-mkdir -p "$APP_DIR" "$BIN_DIR" "$APPS_DIR" "$ICONS_DIR" "$PIXMAPS_DIR"
+mkdir -p "$APP_DIR" "$BIN_DIR" "$APPS_DIR" "$DATA_HOME/icons" "$ICONS_DIR" "$PIXMAPS_DIR"
+chmod 755 "$DATA_HOME/icons" "$ICONS_DIR" >/dev/null 2>&1 || true
 cp -a "$SCRIPT_DIR/app/." "$APP_DIR/"
 chmod +x "$APP_DIR/smol"
 
@@ -94,31 +95,33 @@ for sz in 16 24 32 48 64 128 256; do
     if [[ -f "$ICONS_SRC/smol_app_icon_${sz}.png" ]]; then
         mkdir -p "$ICONS_DIR/${sz}x${sz}/apps"
         cp -f "$ICONS_SRC/smol_app_icon_${sz}.png" "$ICONS_DIR/${sz}x${sz}/apps/smol.png"
+        chmod 644 "$ICONS_DIR/${sz}x${sz}/apps/smol.png"
     fi
 done
 if [[ -f "$ICONS_SRC/smol_app_icon.png" ]]; then
     mkdir -p "$ICONS_DIR/512x512/apps"
     cp -f "$ICONS_SRC/smol_app_icon.png" "$ICONS_DIR/512x512/apps/smol.png"
+    chmod 644 "$ICONS_DIR/512x512/apps/smol.png"
 fi
 if [[ -f "$ICONS_SRC/smol_mark.svg" ]]; then
     mkdir -p "$ICONS_DIR/scalable/apps"
     cp -f "$ICONS_SRC/smol_mark.svg" "$ICONS_DIR/scalable/apps/smol.svg"
+    chmod 644 "$ICONS_DIR/scalable/apps/smol.svg"
 fi
 if [[ -f "$ICONS_SRC/smol_app_icon_256.png" ]]; then
     cp -f "$ICONS_SRC/smol_app_icon_256.png" "$PIXMAPS_DIR/smol.png"
+    cp -f "$ICONS_SRC/smol_app_icon_256.png" "$DATA_HOME/icons/smol.png"
+    chmod 644 "$PIXMAPS_DIR/smol.png" "$DATA_HOME/icons/smol.png"
 elif [[ -f "$SCRIPT_DIR/icon.png" ]]; then
     mkdir -p "$ICONS_DIR/256x256/apps"
     cp -f "$SCRIPT_DIR/icon.png" "$ICONS_DIR/256x256/apps/smol.png"
     cp -f "$SCRIPT_DIR/icon.png" "$PIXMAPS_DIR/smol.png"
+    cp -f "$SCRIPT_DIR/icon.png" "$DATA_HOME/icons/smol.png"
+    chmod 644 "$ICONS_DIR/256x256/apps/smol.png" "$PIXMAPS_DIR/smol.png" "$DATA_HOME/icons/smol.png"
 fi
+chmod 644 "$ICONS_DIR/index.theme" >/dev/null 2>&1 || true
 
-sed "s|^Exec=.*|Exec=$APP_DIR/smol|" "$SCRIPT_DIR/smol.desktop" > "$APPS_DIR/smol.desktop"
-chmod 644 "$APPS_DIR/smol.desktop"
-
-touch -c "$ICONS_DIR" >/dev/null 2>&1 || true
-if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
-fi
+# Update icon caches before installing the .desktop entry so menus never cache a missing icon
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t "$ICONS_DIR" >/dev/null 2>&1 || true
 fi
@@ -127,6 +130,21 @@ if command -v update-icon-caches >/dev/null 2>&1; then
 fi
 if command -v xdg-icon-resource >/dev/null 2>&1; then
     xdg-icon-resource forceupdate >/dev/null 2>&1 || true
+fi
+touch -c "$ICONS_DIR" >/dev/null 2>&1 || true
+
+DESKTOP_ICON="smol"
+if [[ -f "$ICONS_DIR/256x256/apps/smol.png" ]]; then
+    DESKTOP_ICON="$ICONS_DIR/256x256/apps/smol.png"
+elif [[ -f "$DATA_HOME/icons/smol.png" ]]; then
+    DESKTOP_ICON="$DATA_HOME/icons/smol.png"
+fi
+sed -e "s|^Exec=.*|Exec=$APP_DIR/smol|" -e "s|^Icon=.*|Icon=$DESKTOP_ICON|" "$SCRIPT_DIR/smol.desktop" > "$APPS_DIR/smol.desktop"
+chmod 644 "$APPS_DIR/smol.desktop"
+touch -c "$APPS_DIR/smol.desktop" >/dev/null 2>&1 || true
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 fi
 for sycoca in kbuildsycoca6 kbuildsycoca5; do
     if command -v "$sycoca" >/dev/null 2>&1; then

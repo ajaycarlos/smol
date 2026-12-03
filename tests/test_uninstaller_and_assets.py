@@ -483,8 +483,11 @@ class TestUninstallerAndAssets(unittest.TestCase):
         self.assertIn("index.theme", install_sh)
         self.assertIn("$DATA_HOME/pixmaps", install_sh)
         self.assertIn("$PIXMAPS_DIR/smol.png", install_sh)
+        self.assertIn("$DATA_HOME/icons/smol.png", install_sh)
         self.assertIn("gtk-update-icon-cache", install_sh)
         self.assertIn("update-desktop-database", install_sh)
+        self.assertIn("Icon=$DESKTOP_ICON", install_sh)
+        self.assertLess(install_sh.index("gtk-update-icon-cache"), install_sh.index("$APPS_DIR/smol.desktop"))
 
         uninstall_sh = (repo_root / "build" / "linux" / "uninstall_user.sh").read_text(encoding="utf-8")
         self.assertIn("$DATA_HOME/pixmaps/smol.png", uninstall_sh)
@@ -495,6 +498,9 @@ class TestUninstallerAndAssets(unittest.TestCase):
         self.assertIn("pixmaps/smol.png", build_linux_sh)
         self.assertIn("update-icon-caches", build_linux_sh)
         self.assertIn("$STAGE_TAR/icon.png", build_linux_sh)
+        self.assertIn("Icon=/usr/share/icons/hicolor/256x256/apps/smol.png", build_linux_sh)
+        postinst_block = build_linux_sh.split("DEBIAN/postinst", 1)[1].split("DEBIAN/postrm", 1)[0]
+        self.assertLess(postinst_block.index("gtk-update-icon-cache"), postinst_block.index("update-desktop-database"))
 
         build_appimage_sh = (repo_root / "build" / "scripts" / "build_appimage.sh").read_text(encoding="utf-8")
         self.assertIn("$APPDIR/.DirIcon", build_appimage_sh)
@@ -505,6 +511,9 @@ class TestUninstallerAndAssets(unittest.TestCase):
         self.assertNotIn("src/smol/assets/icons/smol.png", flatpak_yaml)
         self.assertIn("assets/icons/smol_app_icon_256.png", flatpak_yaml)
 
+        pkgbuild_text = (repo_root / "packaging" / "aur" / "PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("Icon=/usr/share/icons/hicolor/256x256/apps/smol.png", pkgbuild_text)
+
         main_py = (repo_root / "src" / "smol" / "main.py").read_text(encoding="utf-8")
         self.assertIn('setDesktopFileName("smol")', main_py)
 
@@ -512,7 +521,7 @@ class TestUninstallerAndAssets(unittest.TestCase):
         from smol import __version__
 
         repo_root = Path(__file__).resolve().parents[1]
-        self.assertEqual(__version__, "5.0.0")
+        self.assertEqual(__version__, "5.5.0")
 
         build_linux_sh = (repo_root / "build" / "scripts" / "build_linux.sh").read_text(encoding="utf-8")
         self.assertIn("Owner: ajaycarlos <https://buymeacoffee.com/ajaycarlos>", build_linux_sh)
@@ -526,7 +535,7 @@ class TestUninstallerAndAssets(unittest.TestCase):
         self.assertIn("https://github.com/ajaycarlos/smol", build_appimage_sh)
 
         iss_text = (repo_root / "build" / "windows" / "smol_setup.iss").read_text(encoding="utf-8")
-        self.assertIn('#define MyAppVersion "5.0.0"', iss_text)
+        self.assertIn('#define MyAppVersion "5.5.0"', iss_text)
         self.assertIn("https://buymeacoffee.com/ajaycarlos", iss_text)
         self.assertIn("https://github.com/ajaycarlos/smol", iss_text)
         self.assertIn("Hold. Drag. Drop. Smol.", iss_text)
@@ -534,23 +543,23 @@ class TestUninstallerAndAssets(unittest.TestCase):
 
         pkgbuild = (repo_root / "packaging" / "aur" / "PKGBUILD").read_text(encoding="utf-8")
         self.assertIn("# Owner: ajaycarlos <https://buymeacoffee.com/ajaycarlos>", pkgbuild)
-        self.assertIn("pkgver=5.0.0", pkgbuild)
+        self.assertIn("pkgver=5.5.0", pkgbuild)
         self.assertIn("https://github.com/ajaycarlos/smol", pkgbuild)
         self.assertNotIn("gmail.com", pkgbuild)
 
         pyproject = (repo_root / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('version = "5.0.0"', pyproject)
+        self.assertIn('version = "5.5.0"', pyproject)
         self.assertIn("https://buymeacoffee.com/ajaycarlos", pyproject)
         self.assertIn("https://github.com/ajaycarlos/smol", pyproject)
         self.assertNotIn("gmail.com", pyproject)
 
         winget = (repo_root / "packaging" / "winget" / "smol.yaml").read_text(encoding="utf-8")
-        self.assertIn("PackageVersion: 5.0.0", winget)
+        self.assertIn("PackageVersion: 5.5.0", winget)
         self.assertIn("https://buymeacoffee.com/ajaycarlos", winget)
         self.assertIn("https://github.com/ajaycarlos/smol", winget)
 
         scoop = (repo_root / "packaging" / "scoop" / "smol.json").read_text(encoding="utf-8")
-        self.assertIn('"version": "5.0.0"', scoop)
+        self.assertIn('"version": "5.5.0"', scoop)
         self.assertIn("https://github.com/ajaycarlos/smol", scoop)
 
 

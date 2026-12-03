@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build script for packaging SMOL on Linux (x86_64):
 #   1. PyInstaller standalone bundle (dist/smol/)
-#   2. User-local installer tarball (dist/smol-5.0.0-linux-x86_64.tar.gz)
-#   3. Debian/Ubuntu/Linux Mint .deb package (dist/smol_5.0.0_amd64.deb) if dpkg-deb is available
+#   2. User-local installer tarball (dist/smol-5.5.0-linux-x86_64.tar.gz)
+#   3. Debian/Ubuntu/Linux Mint .deb package (dist/smol_5.5.0_amd64.deb) if dpkg-deb is available
 
 set -euo pipefail
 
@@ -61,7 +61,9 @@ if command -v dpkg-deb >/dev/null 2>&1; then
 
     cp -a "$REPO_ROOT/dist/smol/." "$DEB_STAGE/opt/smol/"
     ln -sf "/opt/smol/smol" "$DEB_STAGE/usr/local/bin/smol"
-    sed 's|^Exec=.*|Exec=/opt/smol/smol|' "$REPO_ROOT/build/linux/smol.desktop" > "$DEB_STAGE/usr/share/applications/smol.desktop"
+    sed -e 's|^Exec=.*|Exec=/opt/smol/smol|' \
+        -e 's|^Icon=.*|Icon=/usr/share/icons/hicolor/256x256/apps/smol.png|' \
+        "$REPO_ROOT/build/linux/smol.desktop" > "$DEB_STAGE/usr/share/applications/smol.desktop"
     chmod 644 "$DEB_STAGE/usr/share/applications/smol.desktop"
 
     for sz in 16 24 32 48 64 128 256; do
@@ -99,10 +101,6 @@ EOF
     cat > "$DEB_STAGE/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
-touch -c /usr/share/icons/hicolor >/dev/null 2>&1 || true
-if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
-fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi
@@ -111,6 +109,11 @@ if command -v update-icon-caches >/dev/null 2>&1; then
 fi
 if command -v xdg-icon-resource >/dev/null 2>&1; then
     xdg-icon-resource forceupdate >/dev/null 2>&1 || true
+fi
+touch -c /usr/share/icons/hicolor >/dev/null 2>&1 || true
+touch -c /usr/share/applications/smol.desktop >/dev/null 2>&1 || true
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 fi
 EOF
     chmod 755 "$DEB_STAGE/DEBIAN/postinst"
@@ -118,10 +121,6 @@ EOF
     cat > "$DEB_STAGE/DEBIAN/postrm" <<'EOF'
 #!/bin/sh
 set -e
-touch -c /usr/share/icons/hicolor >/dev/null 2>&1 || true
-if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
-fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
     gtk-update-icon-cache -f -t /usr/share/icons/hicolor >/dev/null 2>&1 || true
 fi
@@ -130,6 +129,10 @@ if command -v update-icon-caches >/dev/null 2>&1; then
 fi
 if command -v xdg-icon-resource >/dev/null 2>&1; then
     xdg-icon-resource forceupdate >/dev/null 2>&1 || true
+fi
+touch -c /usr/share/icons/hicolor >/dev/null 2>&1 || true
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 fi
 EOF
     chmod 755 "$DEB_STAGE/DEBIAN/postrm"

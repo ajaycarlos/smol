@@ -420,9 +420,44 @@ class TestV4UIAndThemes(unittest.TestCase):
         controller.start(show_window=False)
         mw = controller.main_window
 
-        with patch("smol.ui.main_window.QFileDialog.getOpenFileNames", return_value=([str(sample)], "All Files (*)")):
+        with patch("smol.ui.main_window.QFileDialog.getOpenFileNames", return_value=([str(sample)], "All Files (*)")) as mock_picker:
             mw.home_drop_card.choose_files_btn.click()
 
+        mock_picker.assert_called_once()
+        picker_options = mock_picker.call_args.kwargs.get("options")
+        if picker_options is not None:
+            from PyQt5.QtWidgets import QFileDialog
+            self.assertFalse(bool(picker_options & QFileDialog.DontUseNativeDialog))
+
+        self.app.processEvents()
+        self.assertTrue(controller.donut.is_file_selection_active)
+        self.assertEqual(controller.donut.state, DonutState.HOVER_READY)
+        self.assertTrue(controller.donut.is_overlay_visible)
+
+        # Esc cancels before testing clicking the "Drop files here" zone directly
+        mw.cancel_donut_selection_requested.emit()
+        self.app.processEvents()
+        self.assertFalse(controller.donut.is_file_selection_active)
+
+        # Clicking the "Drop files here" zone (title_lbl / card surface) also opens the native dialog & radial donut
+        mw.show()
+        self.app.processEvents()
+        click_pos = mw.home_drop_card.title_lbl.rect().center()
+        with patch("smol.ui.main_window.QFileDialog.getOpenFileNames", return_value=([str(sample)], "All Files (*)")) as mock_zone_picker:
+            self.app.sendEvent(
+                mw.home_drop_card.title_lbl,
+                QMouseEvent(QEvent.MouseButtonPress, click_pos, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier),
+            )
+            self.app.sendEvent(
+                mw.home_drop_card.title_lbl,
+                QMouseEvent(QEvent.MouseButtonRelease, click_pos, Qt.LeftButton, Qt.NoButton, Qt.NoModifier),
+            )
+        mw.hide()
+        mock_zone_picker.assert_called_once()
+        zone_options = mock_zone_picker.call_args.kwargs.get("options")
+        if zone_options is not None:
+            from PyQt5.QtWidgets import QFileDialog
+            self.assertFalse(bool(zone_options & QFileDialog.DontUseNativeDialog))
         self.app.processEvents()
         self.assertTrue(controller.donut.is_file_selection_active)
         self.assertEqual(controller.donut.state, DonutState.HOVER_READY)

@@ -1,11 +1,11 @@
 {
-  "version": "5.0.0",
+  "version": "5.5.0",
   "description": "Offline drag-and-drop file compressor with signature radial donut target selector.",
   "homepage": "https://github.com/ajaycarlos/smol",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/ajaycarlos/smol/releases/download/v5.0.0/SMOL-5.0.0-win64-portable.zip",
+      "url": "https://github.com/ajaycarlos/smol/releases/download/v5.5.0/SMOL-5.5.0-win64-portable.zip",
       "hash": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   },

@@ -702,6 +702,7 @@ class MainWindow(QMainWindow):
             "Supported Files (*.jpg *.jpeg *.png *.webp *.avif *.gif *.tif *.tiff *.pdf "
             "*.docx *.pptx *.xlsx *.odt *.ods *.odp *.epub *.svg *.zip "
             "*.mp4 *.mov *.mkv *.webm *.mp3 *.m4a *.ogg *.opus);;All Files (*)",
+            options=QFileDialog.Options(),
         )
         if chosen:
             self.files_selected_for_donut.emit([Path(p) for p in chosen])

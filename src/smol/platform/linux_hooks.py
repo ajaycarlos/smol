@@ -6,6 +6,7 @@ Qt fallback, and clear Wayland detection + diagnostics.
 
 import logging
 import os
+from pathlib import Path
 import threading
 from typing import Any, Dict, Optional, Tuple
 
@@ -54,6 +55,66 @@ class LinuxHooks(PlatformHooksBase):
         self._x_failed = False
         self._x_lock = threading.Lock()
         self._x_error_logged = False
+
+    @staticmethod
+    def _resolve_qt_platformthemes_dir() -> Optional[Path]:
+        """Return Qt5's bundled platformthemes plugin directory if present."""
+        try:
+            from PyQt5.QtCore import QLibraryInfo
+
+            plugins_path = QLibraryInfo.location(QLibraryInfo.PluginsPath)
+            if plugins_path:
+                candidate = Path(plugins_path) / "platformthemes"
+                if candidate.is_dir():
+                    return candidate
+        except Exception:
+            pass
+        try:
+            import PyQt5
+
+            candidate = Path(PyQt5.__file__).resolve().parent / "Qt5" / "plugins" / "platformthemes"
+            if candidate.is_dir():
+                return candidate
+        except Exception:
+            pass
+        return None
+
+    def configure_native_dialogs(self) -> None:
+        """Ensure PyQt5 uses xdg-desktop-portal for native OS file dialogs on Linux.
+
+        PyQt5 wheels and PyInstaller bundles ship ``libqxdgdesktopportal.so``
+        without ``libqgtk3.so``. When ``QT_QPA_PLATFORMTHEME`` is unset (common on
+        GNOME, Cinnamon, MATE, XFCE) or points to a theme plugin missing from the
+        bundle, Qt5 falls back to ``QGenericUnixTheme`` and renders Qt's built-in
+        non-native ``Look in:`` widget instead of the OS file chooser.
+        """
+        qt_platform = os.environ.get("QT_QPA_PLATFORM", "").strip().lower()
+        if qt_platform in ("offscreen", "minimal", "minimalegl"):
+            return
+
+        if not (os.environ.get("DBUS_SESSION_BUS_ADDRESS") or os.environ.get("XDG_RUNTIME_DIR")):
+            return
+
+        themes_dir = self._resolve_qt_platformthemes_dir()
+        if themes_dir is None:
+            return
+
+        portal_plugin = themes_dir / "libqxdgdesktopportal.so"
+        if not portal_plugin.is_file():
+            return
+
+        current_theme = os.environ.get("QT_QPA_PLATFORMTHEME", "").strip()
+        if current_theme:
+            theme_key = current_theme.lower()
+            has_theme_plugin = any(
+                (themes_dir / fname).is_file()
+                for fname in (f"libq{theme_key}.so", f"lib{theme_key}.so")
+            )
+            if has_theme_plugin:
+                return
+
+        os.environ["QT_QPA_PLATFORMTHEME"] = "xdgdesktopportal"
+        os.environ.setdefault("GTK_USE_PORTAL", "1")
 
     def _get_x_display_locked(self) -> Optional[Any]:
         if self._x_failed or self.is_wayland():

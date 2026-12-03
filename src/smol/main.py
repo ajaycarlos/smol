@@ -162,6 +162,7 @@ def main(lock_path: Optional[str] = None, argv: Optional[object] = None) -> int:
 
         platform_hooks = create_platform_hooks()
         platform_hooks.configure_dpi_awareness()
+        platform_hooks.configure_native_dialogs()
 
         QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
         QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
