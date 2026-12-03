@@ -1,6 +1,6 @@
 # Owner: ajaycarlos <https://buymeacoffee.com/ajaycarlos>
 pkgname=smol-bin
-pkgver=5.5.0
+pkgver=6.0.0
 pkgrel=1
 pkgdesc="Hold. Drag. Drop. Smol."
 arch=('x86_64')

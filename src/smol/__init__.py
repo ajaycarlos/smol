@@ -3,4 +3,4 @@
 A lightweight, local-first desktop file-compression utility.
 """
 
-__version__ = "5.5.0"
+__version__ = "6.0.0"

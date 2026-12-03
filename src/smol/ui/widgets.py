@@ -15,11 +15,14 @@ from PyQt5.QtCore import (
 from PyQt5.QtGui import QColor, QMouseEvent, QPainter, QPen
 from PyQt5.QtWidgets import (
     QAbstractButton,
+    QCheckBox,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QStackedWidget,
+    QStyle,
+    QStyleOptionButton,
     QVBoxLayout,
     QWidget,
 )
@@ -185,6 +188,72 @@ class AccentSwatchButton(QAbstractButton):
         if self.isChecked():
             check_rect = QRectF(cx - 6.5, cy - 6.5, 13.0, 13.0)
             draw_vector_icon(painter, "check", check_rect, QColor("#ffffff"), stroke_width=2.0)
+
+
+class CheckmarkCheckBox(QCheckBox):
+    """QCheckBox with a crisp vector tick mark and high-contrast Light/Dark styling."""
+
+    def __init__(
+        self,
+        text: str = "",
+        palette: Optional[ThemePalette] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(text, parent)
+        self.setCursor(Qt.PointingHandCursor)
+        self._palette: ThemePalette = palette or get_theme_palette()
+        self.refresh_theme(self._palette)
+
+    def refresh_theme(self, palette: ThemePalette) -> None:
+        self._palette = palette
+        p = palette
+        unchecked_bg = p.card_bg if p.mode == "light" else p.input_bg
+        unchecked_border = p.text_muted
+        self.setStyleSheet(
+            f"""
+            CheckmarkCheckBox {{
+                color: {p.text_primary};
+                spacing: 8px;
+                background-color: transparent;
+            }}
+            CheckmarkCheckBox:disabled {{
+                color: {p.text_muted};
+            }}
+            CheckmarkCheckBox::indicator {{
+                width: 16px;
+                height: 16px;
+                border-radius: 4px;
+                background-color: {unchecked_bg};
+                border: 1.5px solid {unchecked_border};
+            }}
+            CheckmarkCheckBox::indicator:hover {{
+                border-color: {p.accent};
+            }}
+            CheckmarkCheckBox::indicator:checked {{
+                background-color: {p.accent};
+                border: 1.5px solid {p.accent};
+            }}
+            CheckmarkCheckBox::indicator:disabled {{
+                background-color: {p.card_alt_bg};
+                border-color: {p.border};
+            }}
+            """
+        )
+        self.update()
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        super().paintEvent(event)
+        if not self.isChecked():
+            return
+        opt = QStyleOptionButton()
+        self.initStyleOption(opt)
+        ind_rect = self.style().subElementRect(QStyle.SE_CheckBoxIndicator, opt, self)
+        if not ind_rect.isValid():
+            return
+        painter = QPainter(self)
+        tick_hex = self._palette.text_on_accent if self.isEnabled() else self._palette.text_muted
+        stroke = max(2.0, float(ind_rect.width()) * 0.125)
+        draw_vector_icon(painter, "check", QRectF(ind_rect), QColor(tick_hex), stroke_width=stroke)
 
 
 class SettingRow(QWidget):

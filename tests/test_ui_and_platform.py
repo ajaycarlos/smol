@@ -399,9 +399,25 @@ class TestUIAndPlatform(unittest.TestCase):
 
         # Stage 0: Clean Entry Screen
         self.assertEqual(onboarding.current_page_index, 0)
-        self.assertIn("Get Started", onboarding.get_started_btn.text())
+        self.assertEqual(onboarding.get_started_btn.text(), "Get Started")
+        self.assertNotIn("→", onboarding.get_started_btn.text())
         self.assertIsNotNone(onboarding.entry_donut)
         self.assertIsNotNone(onboarding.entry_wordmark)
+
+        from PyQt5.QtWidgets import QFrame, QLabel
+        pills = onboarding.entry_page.findChildren(QFrame, "FeaturePill")
+        self.assertEqual(len(pills), 3)
+        pill_texts = []
+        for pill in pills:
+            self.assertIn("border-radius: 16px", pill.styleSheet())
+            # No status dot child QFrames inside pills (QLabel inherits QFrame, so check exact type)
+            self.assertEqual([c for c in pill.findChildren(QFrame) if type(c) is QFrame], [])
+            pill_texts.extend(lbl.text() for lbl in pill.findChildren(QLabel))
+        self.assertNotIn("Radial Size Donut", pill_texts)
+        self.assertEqual(
+            pill_texts,
+            ["Offline & Private", "Batch & Preset Limits", "Originals Untouched"],
+        )
 
         # Transition to Stage 1: Clean Interactive Sandbox Tutorial
         onboarding.get_started_btn.click()
@@ -442,8 +458,15 @@ class TestUIAndPlatform(unittest.TestCase):
         # Transition to Stage 2: Final Completion Screen
         onboarding.tutorial_next_btn.click()
         self.assertEqual(onboarding.current_page_index, 2)
-        self.assertIn("Start using SMOL", onboarding.start_btn.text())
-        self.assertIn("→", onboarding.start_btn.text())
+        self.assertEqual(onboarding.start_btn.text(), "Start using SMOL")
+        self.assertNotIn("→", onboarding.start_btn.text())
+
+        recap_card = onboarding.final_page.findChild(QFrame, "RecapCard")
+        self.assertIsNotNone(recap_card)
+        final_labels = [lbl.text() for lbl in recap_card.findChildren(QLabel)]
+        self.assertIn("Hold <b>Ctrl</b> and drag a file.", final_labels)
+        self.assertIn("Hover over the donut to choose a size.", final_labels)
+        self.assertIn("Drop to compress and save.", final_labels)
 
         # Completing onboarding returns first_run_completed = True
         completed_cfg = onboarding.updated_config()

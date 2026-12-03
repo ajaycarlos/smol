@@ -561,6 +561,112 @@ class TestV4UIAndThemes(unittest.TestCase):
             self.assertIn("Ready (6.1)", mw.about_engine_body.text())
             self.assertIn("ready", mw.about_engine_feedback.text().lower())
 
+    def test_system_theme_detection_on_onboarding_and_startup(self) -> None:
+        from smol.ui.theme import clear_system_theme_cache, resolve_theme_mode
+
+        clear_system_theme_cache()
+        self.addCleanup(clear_system_theme_cache)
+        self.addCleanup(lambda: apply_app_theme(self.app, "dark"))
+
+        cfg_auto = ConfigStore(self.root / "auto_theme.json").load()
+        self.assertEqual(cfg_auto["theme"], "auto")
+
+        with patch("smol.ui.theme._detect_os_theme_mode_uncached", return_value="dark"):
+            clear_system_theme_cache()
+            self.assertEqual(resolve_theme_mode("auto"), "dark")
+            onboarding_dark = OnboardingView(cfg_auto)
+            self._register_onboarding_cleanup(onboarding_dark)
+            self.assertEqual(onboarding_dark._palette.mode, "dark")
+            self.assertEqual(onboarding_dark._palette.window_bg, DARK_PALETTE.window_bg)
+
+        with patch("smol.ui.theme._detect_os_theme_mode_uncached", return_value="light"):
+            clear_system_theme_cache()
+            self.assertEqual(resolve_theme_mode("auto"), "light")
+            onboarding_light = OnboardingView(cfg_auto)
+            self._register_onboarding_cleanup(onboarding_light)
+            self.assertEqual(onboarding_light._palette.mode, "light")
+            self.assertEqual(onboarding_light._palette.window_bg, LIGHT_PALETTE.window_bg)
+
+        # Linux Mint / portal gsettings & gdbus probe parsing
+        if os.name == "posix":
+            from smol.ui.theme import _detect_linux_theme_mode
+
+            with patch.dict(
+                "os.environ",
+                {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/bus"},
+                clear=True,
+            ), patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), patch(
+                "smol.ui.theme._run_theme_query",
+                return_value=(0, "'prefer-dark'", ""),
+            ):
+                self.assertEqual(_detect_linux_theme_mode(), "dark")
+
+            with patch.dict(
+                "os.environ",
+                {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/bus"},
+                clear=True,
+            ), patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"), patch(
+                "smol.ui.theme._run_theme_query",
+                side_effect=[
+                    (1, "", ""),
+                    (1, "", ""),
+                    (0, "(<<uint32 1>>,)", ""),
+                ],
+            ):
+                self.assertEqual(_detect_linux_theme_mode(), "dark")
+
+    def _register_onboarding_cleanup(self, onboarding: OnboardingView) -> None:
+        self.addCleanup(onboarding.deleteLater)
+        self.addCleanup(onboarding.close)
+        self.addCleanup(onboarding._stop_all_animations)
+
+    def test_uninstall_dialog_checkbox_draws_visible_checkmark_in_light_and_dark_themes(self) -> None:
+        from PyQt5.QtWidgets import QStyle, QStyleOptionButton
+        from smol.ui.widgets import CheckmarkCheckBox
+        from smol.utils.uninstaller import collect_uninstall_targets
+
+        self.addCleanup(lambda: apply_app_theme(self.app, "dark"))
+        store = ConfigStore(self.root / "uninstall_cb.json")
+        controller = AppController(
+            self.app,
+            config_store=store,
+            platform_hooks=_NoHookPlatformHooks(),
+        )
+        self._register_controller_cleanup(controller)
+        controller.start(show_window=False)
+        mw = controller.main_window
+        plan = collect_uninstall_targets(config_file=store.path)
+
+        for mode in ("dark", "light"):
+            mw._select_theme_mode(mode)
+            self.app.processEvents()
+            dlg = mw._build_uninstall_dialog(plan)
+            self.addCleanup(dlg.deleteLater)
+            self.addCleanup(dlg.close)
+
+            cb = dlg.remove_cfg_cb  # type: ignore[attr-defined]
+            self.assertIsInstance(cb, CheckmarkCheckBox)
+            self.assertEqual(cb.text(), "Also remove saved preferences and config.json")
+            self.assertTrue(cb.isChecked())
+
+            dlg.show()
+            self.app.processEvents()
+            img = cb.grab().toImage()
+            opt = QStyleOptionButton()
+            cb.initStyleOption(opt)
+            ind_rect = cb.style().subElementRect(QStyle.SE_CheckBoxIndicator, opt, cb)
+            self.assertTrue(ind_rect.isValid())
+
+            colors = {
+                QColor(img.pixel(x, y)).name()
+                for x in range(ind_rect.x(), ind_rect.x() + ind_rect.width())
+                for y in range(ind_rect.y(), ind_rect.y() + ind_rect.height())
+            }
+            expected_pal = get_theme_palette(mode, accent_color=controller.config.get("accent_color"))
+            self.assertIn(QColor(expected_pal.text_on_accent).name(), colors)
+            self.assertGreater(_contrast_ratio(expected_pal.text_on_accent, expected_pal.accent), 4.5)
+            dlg.close()
+
 
 if __name__ == "__main__":
     unittest.main()

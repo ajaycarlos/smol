@@ -14,7 +14,7 @@ Provides a clean, high-contrast 3-stage first launch experience:
              green checkmark completion state, adding the compressed output
              chip to the 'COMPRESSED FILES' list below.
   Stage 2: Final completion screen with 3-step desktop workflow recap and a
-           centered 'Start using SMOL ->' button.
+           centered 'Start using SMOL' button.
 """
 
 from copy import deepcopy
@@ -1544,9 +1544,7 @@ class OnboardingView(QDialog):
         layout.addWidget(tagline)
 
         value_desc = QLabel(
-            "The instant, local-first file compressor.\n"
-            "Shrink images, PDFs, Office docs, videos, and archives right from your cursor.\n"
-            "Zero cloud uploads  ·  100% offline  ·  Originals untouched"
+            "Shrink images, PDFs, docs, media, and archives right from your cursor."
         )
         value_desc.setAlignment(Qt.AlignCenter)
         value_desc.setStyleSheet(
@@ -1560,10 +1558,10 @@ class OnboardingView(QDialog):
         pill_row = QHBoxLayout()
         pill_row.setSpacing(12)
         pill_row.addStretch(1)
-        for dot_color, title_txt in (
-            (p.success, "100% Offline & Private"),
-            (p.info, "Radial Size Donut"),
-            (p.accent, "Saved Beside Original"),
+        for title_txt in (
+            "Offline & Private",
+            "Batch & Preset Limits",
+            "Originals Untouched",
         ):
             pill = QFrame()
             pill.setObjectName("FeaturePill")
@@ -1571,19 +1569,12 @@ class OnboardingView(QDialog):
                 "QFrame#FeaturePill {"
                 f"  background-color: {p.card_bg};"
                 f"  border: 1px solid {p.border};"
-                "  border-radius: 9px;"
+                "  border-radius: 16px;"
                 "}"
             )
             p_lay = QHBoxLayout(pill)
-            p_lay.setContentsMargins(12, 7, 14, 7)
-            p_lay.setSpacing(8)
-
-            dot = QFrame()
-            dot.setFixedSize(8, 8)
-            dot.setStyleSheet(
-                f"QFrame {{ background-color: {dot_color}; border-radius: 4px; border: none; }}"
-            )
-            p_lay.addWidget(dot)
+            p_lay.setContentsMargins(16, 7, 16, 7)
+            p_lay.setSpacing(0)
 
             t_lbl = QLabel(title_txt)
             t_lbl.setStyleSheet(
@@ -1598,7 +1589,7 @@ class OnboardingView(QDialog):
 
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
-        self.get_started_btn = QPushButton("Get Started  →")
+        self.get_started_btn = QPushButton("Get Started")
         self.get_started_btn.setObjectName("PrimaryButton")
         self.get_started_btn.setAutoDefault(False)
         self.get_started_btn.setCursor(Qt.PointingHandCursor)
@@ -1737,9 +1728,9 @@ class OnboardingView(QDialog):
         rc_layout.setSpacing(14)
 
         steps = [
-            ("1", f"Hold <b>{trigger_lbl}</b> and drag any file on your computer"),
-            ("2", "Hover over SMOL's radial donut to pick your target size"),
-            ("3", "Drop onto the target — compressed file saves beside original"),
+            ("1", f"Hold <b>{trigger_lbl}</b> and drag a file."),
+            ("2", "Hover over the donut to choose a size."),
+            ("3", "Drop to compress and save."),
         ]
         for num, text in steps:
             row = QHBoxLayout()
@@ -1777,7 +1768,7 @@ class OnboardingView(QDialog):
 
         start_row = QHBoxLayout()
         start_row.addStretch(1)
-        self.start_btn = QPushButton("Start using SMOL  →")
+        self.start_btn = QPushButton("Start using SMOL")
         self.start_btn.setObjectName("PrimaryButton")
         self.start_btn.setAutoDefault(False)
         self.start_btn.setCursor(Qt.PointingHandCursor)

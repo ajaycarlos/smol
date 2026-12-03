@@ -3,7 +3,7 @@
 ; Compile via: ISCC.exe build\windows\smol_setup.iss
 
 #define MyAppName "SMOL"
-#define MyAppVersion "5.5.0"
+#define MyAppVersion "6.0.0"
 #define MyAppPublisher "ajaycarlos"
 #define MyAppURL "https://buymeacoffee.com/ajaycarlos"
 #define MyAppPublisherURL "https://buymeacoffee.com/ajaycarlos"

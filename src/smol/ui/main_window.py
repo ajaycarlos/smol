@@ -91,6 +91,7 @@ from smol.ui.theme import (
 from smol.ui.widgets import (
     AccentSwatchButton,
     AnimatedStackedWidget,
+    CheckmarkCheckBox,
     SettingRow,
     ToggleSwitch,
 )
@@ -1783,10 +1784,8 @@ class MainWindow(QMainWindow):
             dlg.exec_()
             self.refresh_engine_statuses()
 
-    def _prompt_uninstall(self) -> None:
-        from smol.utils.uninstaller import collect_uninstall_targets
-
-        plan = collect_uninstall_targets()
+    def _build_uninstall_dialog(self, plan: Any) -> QDialog:
+        """Build the Uninstall SMOL confirmation dialog with a high-contrast checkmark checkbox."""
         dlg = QDialog(self)
         dlg.setWindowTitle("Uninstall SMOL")
         dlg.setMinimumWidth(440)
@@ -1819,7 +1818,11 @@ class MainWindow(QMainWindow):
         details.setWordWrap(True)
         layout.addWidget(details)
 
-        remove_cfg_cb = QCheckBox("Also remove saved preferences and config.json")
+        remove_cfg_cb = CheckmarkCheckBox(
+            "Also remove saved preferences and config.json",
+            palette=self._palette,
+            parent=dlg,
+        )
         remove_cfg_cb.setChecked(True)
         layout.addWidget(remove_cfg_cb)
 
@@ -1835,8 +1838,16 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(confirm_btn)
         layout.addLayout(btn_row)
 
+        dlg.remove_cfg_cb = remove_cfg_cb  # type: ignore[attr-defined]
+        return dlg
+
+    def _prompt_uninstall(self) -> None:
+        from smol.utils.uninstaller import collect_uninstall_targets
+
+        plan = collect_uninstall_targets()
+        dlg = self._build_uninstall_dialog(plan)
         if dlg.exec_() == QDialog.Accepted:
-            self.uninstall_requested.emit(remove_cfg_cb.isChecked())
+            self.uninstall_requested.emit(dlg.remove_cfg_cb.isChecked())  # type: ignore[attr-defined]
 
     def toggle_sidebar(self) -> None:
         """Collapse or expand the left navigation sidebar smoothly."""

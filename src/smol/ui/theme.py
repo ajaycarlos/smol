@@ -1,6 +1,13 @@
 """Adaptive dark/light theme management and palette synchronization for SMOL."""
 
 from dataclasses import dataclass, replace
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
 from typing import List, Optional, Tuple
 
 from PyQt5.QtCore import Qt
@@ -197,12 +204,260 @@ def normalize_accent_color(raw_accent: Optional[str]) -> str:
     return "#5558ee"
 
 
+_SYSTEM_THEME_CACHE_TTL_SEC = 1.5
+_system_theme_cache: Tuple[float, Optional[str]] = (0.0, None)
+_initial_qt_palette_mode: Optional[str] = None
+
+
+def clear_system_theme_cache() -> None:
+    """Clear the cached OS theme probe (mainly for tests)."""
+    global _system_theme_cache
+    _system_theme_cache = (0.0, None)
+
+
+def _run_theme_query(cmd: List[str], timeout: float = 0.5) -> Tuple[int, str, str]:
+    """Run a fast local desktop theme query without blocking startup."""
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return int(proc.returncode), str(proc.stdout or "").strip(), str(proc.stderr or "").strip()
+    except Exception:
+        return 1, "", ""
+
+
+def _parse_color_scheme_token(raw: str) -> Optional[str]:
+    """Interpret freedesktop/GNOME/XApp color-scheme strings."""
+    val = str(raw or "").strip().strip("'\"").lower()
+    if not val:
+        return None
+    if "prefer-dark" in val or val == "dark":
+        return "dark"
+    if "prefer-light" in val or val == "light":
+        return "light"
+    return None
+
+
+def _is_dark_theme_name(name: str) -> Optional[bool]:
+    """Return True for dark theme names, False for explicit non-dark names, None if empty."""
+    cleaned = str(name or "").strip().strip("'\"").lower()
+    if not cleaned:
+        return None
+    if (
+        ":dark" in cleaned
+        or cleaned.endswith("-dark")
+        or "-dark-" in cleaned
+        or "dark" in cleaned
+    ):
+        return True
+    if ":light" in cleaned or cleaned.endswith("-light") or "-light-" in cleaned:
+        return False
+    return False
+
+
+def _detect_linux_gtk_ini_theme() -> Optional[str]:
+    """Inspect ~/.config/gtk-{3,4}.0/settings.ini and ~/.config/kdeglobals."""
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    saw_explicit_light = False
+
+    for gtk_ver in ("gtk-3.0", "gtk-4.0"):
+        ini_path = config_home / gtk_ver / "settings.ini"
+        if not ini_path.is_file():
+            continue
+        try:
+            text = ini_path.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith(("#", ";", "[")) or "=" not in stripped:
+                continue
+            key, val = stripped.split("=", 1)
+            key_l = key.strip().lower()
+            val_l = val.strip().lower()
+            if key_l == "gtk-application-prefer-dark-theme" and val_l in ("1", "true", "yes"):
+                return "dark"
+            if key_l == "gtk-theme-name":
+                dark_flag = _is_dark_theme_name(val_l)
+                if dark_flag is True:
+                    return "dark"
+                if dark_flag is False:
+                    saw_explicit_light = True
+
+    kdeglobals = config_home / "kdeglobals"
+    if kdeglobals.is_file():
+        try:
+            text = kdeglobals.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            text = ""
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith(("#", ";", "[")) or "=" not in stripped:
+                continue
+            key, val = stripped.split("=", 1)
+            if key.strip().lower() in ("colorscheme", "lookandfeelpackage"):
+                dark_flag = _is_dark_theme_name(val)
+                if dark_flag is True:
+                    return "dark"
+                if dark_flag is False:
+                    saw_explicit_light = True
+
+    return "light" if saw_explicit_light else None
+
+
+def _detect_linux_theme_mode() -> Optional[str]:
+    """Detect dark/light OS preference on Linux desktops (Mint/Cinnamon, GNOME, KDE, XFCE)."""
+    gtk_env = os.environ.get("GTK_THEME", "").strip()
+    if gtk_env:
+        dark_flag = _is_dark_theme_name(gtk_env)
+        if dark_flag is True:
+            return "dark"
+        if dark_flag is False:
+            return "light"
+
+    has_session_bus = bool(os.environ.get("DBUS_SESSION_BUS_ADDRESS") or os.environ.get("XDG_RUNTIME_DIR"))
+    saw_light_gtk_theme = False
+
+    if has_session_bus:
+        gsettings_bin = shutil.which("gsettings")
+        if gsettings_bin:
+            for schema, key in (
+                ("org.x.apps.portal", "color-scheme"),
+                ("org.gnome.desktop.interface", "color-scheme"),
+            ):
+                rc, out, _ = _run_theme_query([gsettings_bin, "get", schema, key])
+                if rc == 0 and out:
+                    parsed = _parse_color_scheme_token(out)
+                    if parsed is not None:
+                        return parsed
+
+        gdbus_bin = shutil.which("gdbus")
+        if gdbus_bin:
+            rc, out, _ = _run_theme_query(
+                [
+                    gdbus_bin,
+                    "call",
+                    "--session",
+                    "--dest",
+                    "org.freedesktop.portal.Desktop",
+                    "--object-path",
+                    "/org/freedesktop/portal/desktop",
+                    "--method",
+                    "org.freedesktop.portal.Settings.Read",
+                    "org.freedesktop.appearance",
+                    "color-scheme",
+                ]
+            )
+            if rc == 0 and out:
+                match = re.search(r"uint32\s+(\d+)", out)
+                if match:
+                    code = int(match.group(1))
+                    if code == 1:
+                        return "dark"
+                    if code == 2:
+                        return "light"
+
+        if gsettings_bin:
+            for schema, key in (
+                ("org.cinnamon.desktop.interface", "gtk-theme"),
+                ("org.gnome.desktop.interface", "gtk-theme"),
+                ("org.mate.interface", "gtk-theme"),
+            ):
+                rc, out, _ = _run_theme_query([gsettings_bin, "get", schema, key])
+                if rc == 0 and out:
+                    dark_flag = _is_dark_theme_name(out)
+                    if dark_flag is True:
+                        return "dark"
+                    if dark_flag is False:
+                        saw_light_gtk_theme = True
+
+    ini_mode = _detect_linux_gtk_ini_theme()
+    if ini_mode is not None:
+        return ini_mode
+    if saw_light_gtk_theme:
+        return "light"
+    return None
+
+
+def _detect_os_theme_mode_uncached() -> Optional[str]:
+    """Query the host OS for dark vs. light appearance without relying on Qt5's generic palette."""
+    if sys.platform == "win32":
+        try:
+            import winreg  # type: ignore
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                return "dark" if int(val) == 0 else "light"
+        except Exception:
+            return None
+
+    if sys.platform == "darwin":
+        defaults_bin = shutil.which("defaults")
+        if defaults_bin:
+            rc, out, err = _run_theme_query([defaults_bin, "read", "-g", "AppleInterfaceStyle"])
+            if rc == 0 and "dark" in out.lower():
+                return "dark"
+            if rc != 0 and "does not exist" in err.lower():
+                return "light"
+        return None
+
+    if os.name == "posix":
+        return _detect_linux_theme_mode()
+
+    return None
+
+
+def _detect_os_theme_mode() -> Optional[str]:
+    """Cached wrapper around OS dark/light theme detection."""
+    global _system_theme_cache
+    now = time.monotonic()
+    cached_at, cached_mode = _system_theme_cache
+    if cached_at > 0.0 and (now - cached_at) < _SYSTEM_THEME_CACHE_TTL_SEC:
+        return cached_mode
+    detected = _detect_os_theme_mode_uncached()
+    _system_theme_cache = (now, detected)
+    return detected
+
+
+def _capture_initial_qt_palette_mode(app: Optional[QApplication] = None) -> Optional[str]:
+    """Record the OS-provided QGuiApplication palette before SMOL applies its own QPalette."""
+    global _initial_qt_palette_mode
+    if _initial_qt_palette_mode is not None:
+        return _initial_qt_palette_mode
+    try:
+        inst = app if app is not None else QGuiApplication.instance()
+        if inst is not None and inst.property("_smol_theme_key") is not None:
+            return None
+        palette = QGuiApplication.palette()
+        window_color = palette.color(QPalette.Window)
+        mode = "dark" if window_color.lightness() < 128 else "light"
+        _initial_qt_palette_mode = mode
+        return mode
+    except Exception:
+        return None
+
+
 def resolve_theme_mode(configured_theme: str) -> str:
-    """Resolve 'auto' against the OS/Qt application palette."""
+    """Resolve 'auto' against the OS desktop setting or initial Qt application palette."""
     pref = (configured_theme or "auto").lower()
     if pref in ("dark", "light"):
         return pref
+
+    os_mode = _detect_os_theme_mode()
+    if os_mode in ("dark", "light"):
+        return os_mode
+
     try:
+        inst = QGuiApplication.instance()
+        if inst is not None and inst.property("_smol_theme_key") is not None and _initial_qt_palette_mode in ("dark", "light"):
+            return _initial_qt_palette_mode
         palette = QGuiApplication.palette()
         window_color = palette.color(QPalette.Window)
         return "dark" if window_color.lightness() < 128 else "light"
@@ -935,6 +1190,8 @@ def apply_app_theme(
     accent_color: Optional[str] = None,
 ) -> ThemePalette:
     """Apply synchronized QPalette and QSS to QApplication and refresh themed widgets."""
+    if app is not None and app.property("_smol_theme_key") is None:
+        _capture_initial_qt_palette_mode(app)
     palette = get_theme_palette(configured_theme, accent_color=accent_color)
     if app is not None:
         qss = build_stylesheet(configured_theme, accent_color=accent_color)
