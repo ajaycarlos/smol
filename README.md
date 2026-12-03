@@ -87,6 +87,14 @@ Pre-built release assets are published directly on **[GitHub Releases](https://g
 | **Windows (7 SP1 / 10 / 11)** | `SMOL-*-Setup.exe` | Inno Setup Installer | Double-click to install (per-user, no admin prompt needed) |
 | **Windows (Portable)** | `SMOL-*-win64-portable.zip` | Portable ZIP | Extract and launch `smol.exe` directly |
 
+### Debian / Ubuntu / Linux Mint (APT Repository)
+```bash
+curl -fsSL https://ajaycarlos.github.io/smol/smol-archive-keyring.gpg | sudo tee /usr/share/keyrings/smol-archive-keyring.gpg >/dev/null
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/smol-archive-keyring.gpg] https://ajaycarlos.github.io/smol stable main" | sudo tee /etc/apt/sources.list.d/smol.list >/dev/null
+sudo apt update
+sudo apt install smol
+```
+
 ### Package Managers
 - **Winget (Windows)**: Manifest template located at `packaging/winget/smol.yaml`
 - **Scoop (Windows)**: Manifest template located at `packaging/scoop/smol.json`
