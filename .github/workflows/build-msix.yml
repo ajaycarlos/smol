@@ -73,7 +73,12 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          $AppVersion = (python -c "import re; print(re.search(r'__version__\s*=\s*[\""\'']([^\""\'']+)[\""\'']', open('src/smol/__init__.py').read()).group(1))").Trim()
+          $InitContent = Get-Content -Path "src\smol\__init__.py" -Raw -Encoding UTF8
+          $VersionMatch = [regex]::Match($InitContent, '__version__\s*=\s*["'']([^"'']+)["'']')
+          if (-not $VersionMatch.Success) {
+            throw "Could not determine __version__ from src\smol\__init__.py"
+          }
+          $AppVersion = $VersionMatch.Groups[1].Value.Trim()
           $MsixVersion = if ($AppVersion -match '^\d+\.\d+\.\d+$') { "$AppVersion.0" } else { $AppVersion }
           "APP_VERSION=$AppVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
           "MSIX_VERSION=$MsixVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
