@@ -1,0 +1,138 @@
+name: Build Microsoft Store MSIX
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Git ref / tag to build (leave empty for current branch)'
+        required: false
+        default: ''
+      package_identity_name:
+        description: 'Partner Center Package/Identity/Name (e.g. 12345ajaycarlos.SMOL)'
+        required: false
+        default: ''
+      package_publisher:
+        description: 'Partner Center Package/Identity/Publisher (e.g. CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX)'
+        required: false
+        default: ''
+      publisher_display_name:
+        description: 'Partner Center Package/Properties/PublisherDisplayName'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build-msix:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name || github.ref }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run unit tests (offscreen)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONPATH: src
+          PYTHONUNBUFFERED: "1"
+          PYTHONFAULTHANDLER: "1"
+        run: |
+          python -m unittest discover -s tests -v
+
+      - name: Build Windows bundle with PyInstaller
+        run: |
+          python -m PyInstaller build/pyinstaller_win.spec --noconfirm --clean
+
+      - name: Generate MSIX visual assets
+        run: |
+          python packaging/msix/generate_msix_assets.py
+
+      - name: Stage MSIX layout and configure AppxManifest.xml
+        shell: pwsh
+        env:
+          INPUT_IDENTITY_NAME: ${{ inputs.package_identity_name }}
+          INPUT_PUBLISHER: ${{ inputs.package_publisher }}
+          INPUT_PUBLISHER_DISPLAY: ${{ inputs.publisher_display_name }}
+          VAR_IDENTITY_NAME: ${{ vars.MSIX_PACKAGE_IDENTITY_NAME }}
+          VAR_PUBLISHER: ${{ vars.MSIX_PACKAGE_PUBLISHER }}
+          VAR_PUBLISHER_DISPLAY: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $AppVersion = (python -c "import re; print(re.search(r'__version__\s*=\s*[\""\'']([^\""\'']+)[\""\'']', open('src/smol/__init__.py').read()).group(1))").Trim()
+          $MsixVersion = if ($AppVersion -match '^\d+\.\d+\.\d+$') { "$AppVersion.0" } else { $AppVersion }
+          "APP_VERSION=$AppVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "MSIX_VERSION=$MsixVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+          $IdentityName = if ($env:INPUT_IDENTITY_NAME -and $env:INPUT_IDENTITY_NAME.Trim()) { $env:INPUT_IDENTITY_NAME.Trim() } elseif ($env:VAR_IDENTITY_NAME -and $env:VAR_IDENTITY_NAME.Trim()) { $env:VAR_IDENTITY_NAME.Trim() } else { "" }
+          $Publisher = if ($env:INPUT_PUBLISHER -and $env:INPUT_PUBLISHER.Trim()) { $env:INPUT_PUBLISHER.Trim() } elseif ($env:VAR_PUBLISHER -and $env:VAR_PUBLISHER.Trim()) { $env:VAR_PUBLISHER.Trim() } else { "" }
+          $PublisherDisplay = if ($env:INPUT_PUBLISHER_DISPLAY -and $env:INPUT_PUBLISHER_DISPLAY.Trim()) { $env:INPUT_PUBLISHER_DISPLAY.Trim() } elseif ($env:VAR_PUBLISHER_DISPLAY -and $env:VAR_PUBLISHER_DISPLAY.Trim()) { $env:VAR_PUBLISHER_DISPLAY.Trim() } else { "" }
+
+          $Missing = @()
+          if (-not $IdentityName) { $Missing += "package_identity_name / vars.MSIX_PACKAGE_IDENTITY_NAME" }
+          if (-not $Publisher) { $Missing += "package_publisher / vars.MSIX_PACKAGE_PUBLISHER" }
+          if (-not $PublisherDisplay) { $Missing += "publisher_display_name / vars.MSIX_PUBLISHER_DISPLAY_NAME" }
+          if ($Missing.Count -gt 0) {
+            throw ("Missing Partner Center identity value(s): " + ($Missing -join ", ") + ". Provide them via workflow_dispatch inputs or set them in GitHub Repository Settings -> Secrets and variables -> Actions -> Variables.")
+          }
+
+          $StageDir = "build\msix_stage"
+          if (Test-Path $StageDir) {
+            Remove-Item $StageDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $StageDir | Out-Null
+          New-Item -ItemType Directory -Path "$StageDir\Assets" | Out-Null
+
+          Copy-Item -Path "dist\smol\*" -Destination $StageDir -Recurse -Force
+          Copy-Item -Path "packaging\msix\Assets\*" -Destination "$StageDir\Assets" -Recurse -Force
+
+          $Manifest = Get-Content -Path "packaging\msix\AppxManifest.xml" -Raw -Encoding UTF8
+          $Manifest = $Manifest.Replace("{{PACKAGE_IDENTITY_NAME}}", [System.Security.SecurityElement]::Escape($IdentityName))
+          $Manifest = $Manifest.Replace("{{PACKAGE_PUBLISHER}}", [System.Security.SecurityElement]::Escape($Publisher))
+          $Manifest = $Manifest.Replace("{{PUBLISHER_DISPLAY_NAME}}", [System.Security.SecurityElement]::Escape($PublisherDisplay))
+          $Manifest = $Manifest -replace 'Version="6\.0\.0\.0"', "Version=`"$MsixVersion`""
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $StageDir) "AppxManifest.xml"), $Manifest, [System.Text.UTF8Encoding]::new($false))
+
+          Write-Host "Staged MSIX package for $IdentityName v$MsixVersion"
+
+      - name: Pack MSIX with makeappx.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $MakeAppxCandidates = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending
+          if (-not $MakeAppxCandidates -or $MakeAppxCandidates.Count -eq 0) {
+            throw "makeappx.exe not found under Windows Kits 10 bin directory."
+          }
+          $MakeAppx = $MakeAppxCandidates[0].FullName
+          Write-Host "Using makeappx.exe: $MakeAppx"
+
+          $OutMsix = "dist\SMOL-$env:APP_VERSION-x64.msix"
+          & $MakeAppx pack /d "build\msix_stage" /p $OutMsix /o
+          if ($LASTEXITCODE -ne 0) {
+            throw "makeappx.exe failed with exit code $LASTEXITCODE"
+          }
+
+          Get-Item $OutMsix | Format-List Name, Length, FullName
+
+      - name: Upload MSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: smol-msix-x64
+          path: dist/SMOL-*-x64.msix
+          retention-days: 30

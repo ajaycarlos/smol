@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SMOL — Privacy Policy</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #13141A;
+      --card: #1B1D26;
+      --border: #2B2E3B;
+      --indigo: #6366F1;
+      --cyan: #38BDF8;
+      --emerald: #10B981;
+      --text: #F8FAFC;
+      --muted: #94A3B8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 2.5rem 1.25rem 4rem;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    main {
+      max-width: 760px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 2rem 2.25rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.25rem 0.75rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--emerald);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.1);
+      margin-bottom: 0.75rem;
+    }
+    h1 {
+      margin: 0 0 0.25rem;
+      font-size: 1.9rem;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 0 0 1.75rem;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    h2 {
+      margin: 1.75rem 0 0.5rem;
+      font-size: 1.15rem;
+      color: var(--cyan);
+    }
+    p, li {
+      color: var(--text);
+      font-size: 0.98rem;
+    }
+    ul {
+      padding-left: 1.25rem;
+      margin: 0.5rem 0 1rem;
+    }
+    li { margin-bottom: 0.4rem; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88em;
+      background: rgba(99, 102, 241, 0.14);
+      padding: 0.12rem 0.38rem;
+      border-radius: 5px;
+    }
+    a {
+      color: var(--cyan);
+      text-decoration: none;
+    }
+    a:hover { text-decoration: underline; }
+    footer {
+      max-width: 760px;
+      margin: 1.25rem auto 0;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <span class="badge">100% Offline &amp; Local-First</span>
+    <h1>SMOL Privacy Policy</h1>
+    <p class="subtitle">Effective for SMOL v6.0.0 and later &middot; Last updated: December 2026</p>
+
+    <p>
+      <strong>SMOL</strong> (<em>Hold. Drag. Drop. SMOL.</em>) is a local-first desktop file
+      compression utility. Your files and your privacy never leave your device.
+    </p>
+
+    <h2>1. Zero Data Collection &amp; Zero Telemetry</h2>
+    <ul>
+      <li><strong>No personal data collected:</strong> SMOL does not collect, store, sell, or transmit your name, email address, IP address, device identifiers, or usage analytics.</li>
+      <li><strong>No telemetry or crash reporting:</strong> SMOL contains no analytics SDKs, tracking pixels, advertising identifiers, or background telemetry services.</li>
+      <li><strong>No account required:</strong> You can use every feature of SMOL without signing in or creating an account.</li>
+    </ul>
+
+    <h2>2. 100% Local Offline File Processing</h2>
+    <ul>
+      <li><strong>Zero cloud uploads:</strong> All image, PDF, Office document, audio, video, and ZIP archive compression runs locally on your computer using bundled/local libraries and tools (such as Pillow, Ghostscript, and FFmpeg).</li>
+      <li><strong>Originals stay safe:</strong> Compressed output files are written locally to your chosen destination or beside the source file without overwriting your original files unless you explicitly choose to do so.</li>
+    </ul>
+
+    <h2>3. Local Configuration Only</h2>
+    <p>
+      SMOL stores your preferences (such as trigger key, target size presets, and UI theme)
+      strictly in a local configuration file on your machine (for example under your user
+      application data or <code>~/.config/smol/</code> directory). This data is never transmitted
+      over the network and can be removed at any time using SMOL's built-in uninstaller or by
+      deleting the configuration folder.
+    </p>
+
+    <h2>4. Network Access</h2>
+    <p>
+      SMOL does not initiate network requests during normal operation. If you install SMOL
+      through the Microsoft Store or another package manager, updates and distribution are
+      handled by that store or package manager under its own privacy policy.
+    </p>
+
+    <h2>5. Open Source &amp; Contact</h2>
+    <p>
+      SMOL is open-source software maintained by <strong>ajaycarlos</strong>. You can inspect
+      the full source code or report privacy or security questions at
+      <a href="https://github.com/ajaycarlos/smol">github.com/ajaycarlos/smol</a>.
+    </p>
+  </main>
+  <footer>
+    SMOL &middot; Local File Compressor &middot; <a href="https://github.com/ajaycarlos/smol">Source on GitHub</a>
+  </footer>
+</body>
+</html>

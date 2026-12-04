@@ -249,9 +249,16 @@ cat > "$OUT_DIR/index.html" <<EOF
 echo "deb [arch=amd64 signed-by=/usr/share/keyrings/smol-archive-keyring.gpg] ${BASE_URL} stable main" | sudo tee /etc/apt/sources.list.d/smol.list >/dev/null
 sudo apt update
 sudo apt install smol</code></pre>
-  <p>Source &amp; releases: <a href="https://github.com/${REPO}">github.com/${REPO}</a></p>
+  <p>Source &amp; releases: <a href="https://github.com/${REPO}">github.com/${REPO}</a> &middot; <a href="${BASE_URL}/privacy.html">Privacy Policy</a></p>
 </body>
 </html>
 EOF
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+if [[ -f "${REPO_ROOT}/docs/privacy.html" ]]; then
+    cp -f "${REPO_ROOT}/docs/privacy.html" "$OUT_DIR/privacy.html"
+    echo "Copied privacy.html to $OUT_DIR/privacy.html"
+fi
 
 echo "APT repository built successfully at: $OUT_DIR (signed=$SIGNED)"
