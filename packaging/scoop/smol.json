@@ -7,6 +7,10 @@
     "64bit": {
       "url": "https://github.com/ajaycarlos/smol/releases/download/v6.0.0/SMOL-6.0.0-win64-portable.zip",
       "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "32bit": {
+      "url": "https://github.com/ajaycarlos/smol/releases/download/v6.0.0/SMOL-6.0.0-x86-portable.zip",
+      "hash": "0000000000000000000000000000000000000000000000000000000000000000"
     }
   },
   "bin": "smol.exe",
@@ -23,6 +27,9 @@
     "architecture": {
       "64bit": {
         "url": "https://github.com/ajaycarlos/smol/releases/download/v$version/SMOL-$version-win64-portable.zip"
+      },
+      "32bit": {
+        "url": "https://github.com/ajaycarlos/smol/releases/download/v$version/SMOL-$version-x86-portable.zip"
       }
     }
   }

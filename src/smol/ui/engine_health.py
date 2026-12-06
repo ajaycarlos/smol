@@ -7,6 +7,7 @@ for both Dark and Light modes.
 
 import platform
 import shutil
+import sys
 from typing import List, Optional, Sequence, Tuple
 
 from PyQt5.QtCore import Qt, pyqtSignal
@@ -49,6 +50,30 @@ def get_recommended_install_command(
             return "Arch Linux / Manjaro", f"sudo pacman -S --noconfirm {pac_pkgs}"
         return "Linux (Generic)", f"sudo apt install {apt_pkgs}"
     if system == "windows":
+        is_legacy_win = False
+        get_win_ver = getattr(sys, "getwindowsversion", None)
+        if callable(get_win_ver):
+            try:
+                is_legacy_win = get_win_ver().major < 10
+            except Exception:
+                is_legacy_win = False
+        if not is_legacy_win and platform.release().strip() in ("7", "8", "8.1", "Vista", "XP"):
+            is_legacy_win = True
+
+        if is_legacy_win:
+            tools = " and ".join(
+                label
+                for label, need in (
+                    ("Ghostscript (32-bit gswin32c.exe or 64-bit gswin64c.exe)", need_gs),
+                    ("FFmpeg (ffmpeg.exe / ffprobe.exe)", need_ff),
+                )
+                if need
+            )
+            return (
+                "Windows 7 / 8.1",
+                f"Download & install {tools}, then add its bin folder to PATH (or place binaries in binaries\\windows\\).",
+            )
+
         win_pkgs = " ".join(
             p for p, need in (("Ghostscript.Ghostscript", need_gs), ("Gyan.FFmpeg", need_ff)) if need
         )

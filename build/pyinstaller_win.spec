@@ -1,16 +1,30 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller specification file for building SMOL executable on Windows."""
+"""PyInstaller specification file for building SMOL executable on Windows (x64 & x86)."""
+
+import os
+import sys
 
 block_cipher = None
+
+_arch = 'x64' if sys.maxsize > 2**32 else 'x86'
+_win_bin_root = os.path.abspath(os.path.join(SPECPATH, '..', 'binaries', 'windows'))
+_arch_bin_dir = os.path.join(_win_bin_root, _arch)
+
+_datas = [('../assets', 'assets')]
+if os.path.isdir(_arch_bin_dir):
+    _datas.append((_arch_bin_dir, f'binaries/windows/{_arch}'))
+    for _entry in os.listdir(_win_bin_root):
+        _full = os.path.join(_win_bin_root, _entry)
+        if os.path.isfile(_full):
+            _datas.append((_full, 'binaries/windows'))
+else:
+    _datas.append(('../binaries/windows', 'binaries/windows'))
 
 a = Analysis(
     ['../src/smol/main.py'],
     pathex=['../src'],
     binaries=[],
-    datas=[
-        ('../assets', 'assets'),
-        ('../binaries/windows', 'binaries/windows'),
-    ],
+    datas=_datas,
     hiddenimports=[
         'pynput.keyboard._win32',
         'pynput.mouse._win32',

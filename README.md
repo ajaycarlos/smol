@@ -84,8 +84,10 @@ Pre-built release assets are published directly on **[GitHub Releases](https://g
 | **Linux (Ubuntu / Mint / Debian)** | `smol_*_amd64.deb` | Installer | Double-click to install via Software Center / GDebi |
 | **Linux (Any Distro)** | `SMOL-*-x86_64.AppImage` | Portable AppImage | Mark executable (`chmod +x`) and double-click |
 | **Linux (User-Local)** | `smol-*-linux-x86_64.tar.gz` | Tarball | Extract and run `./install.sh` (zero `sudo` required) |
-| **Windows (7 SP1 / 10 / 11)** | `SMOL-*-Setup.exe` | Inno Setup Installer | Double-click to install (per-user, no admin prompt needed) |
-| **Windows (Portable)** | `SMOL-*-win64-portable.zip` | Portable ZIP | Extract and launch `smol.exe` directly |
+| **Windows (10 / 11 `x64`)** | `SMOL-*-Setup.exe` | Inno Setup Installer (64-bit) | Double-click to install (per-user, no admin prompt needed) |
+| **Windows (10 / 11 `x64` Portable)** | `SMOL-*-win64-portable.zip` | Portable ZIP (64-bit) | Extract and launch `smol.exe` directly |
+| **Windows (7 SP1 / 10 `x86` 32-bit)** | `SMOL-*-x86-Setup.exe` | Inno Setup Installer (32-bit) | Double-click to install (per-user, Win7 SP1 + Win10 32-bit) |
+| **Windows (7 SP1 / 10 `x86` Portable)** | `SMOL-*-x86-portable.zip` | Portable ZIP (32-bit) | Extract and launch `smol.exe` directly |
 
 ### Debian / Ubuntu / Linux Mint (APT Repository)
 ```bash
@@ -121,7 +123,7 @@ sudo apt install smol
 - **Optional external engines** (auto-detected from `binaries/` first, then system `PATH`):
   - **Ghostscript** for `.pdf` compression:
     - Linux: `sudo apt install ghostscript` (or place `gs` in `binaries/linux/`)
-    - Windows: install Ghostscript or place `gswin64c.exe` + DLLs in `binaries/windows/`
+    - Windows: install Ghostscript or place `gswin64c.exe` (`x64`) / `gswin32c.exe` (`x86`) + DLLs in `binaries/windows/` (or `binaries/windows/x64/` / `binaries/windows/x86/`)
   - **FFmpeg** for audio/video compression:
     - Linux: `sudo apt install ffmpeg` (or place `ffmpeg` / `ffprobe` in `binaries/linux/`)
     - Windows: install FFmpeg or place `ffmpeg.exe` / `ffprobe.exe` in `binaries/windows/`

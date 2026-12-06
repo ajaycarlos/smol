@@ -1,9 +1,18 @@
-; Inno Setup Script for SMOL (Windows 7 SP1, Windows 10, Windows 11)
+; Inno Setup Script for SMOL (Windows 7 SP1, Windows 10, Windows 11 - x64 & x86)
 ; Use Inno Setup 6.2.2 (last Inno Setup 6.x release supporting Windows 7 SP1).
-; Compile via: ISCC.exe build\windows\smol_setup.iss
+; Compile x64 via: ISCC.exe /DMyAppArch=x64 build\windows\smol_setup.iss
+; Compile x86 via: ISCC.exe /DMyAppArch=x86 build\windows\smol_setup.iss
 
 #define MyAppName "SMOL"
+#ifndef MyAppVersion
 #define MyAppVersion "6.0.0"
+#endif
+#ifndef MyAppArch
+  #define MyAppArch "x64"
+#endif
+#ifndef MyAppSourceDir
+  #define MyAppSourceDir "..\..\dist\smol"
+#endif
 #define MyAppPublisher "ajaycarlos"
 #define MyAppURL "https://buymeacoffee.com/ajaycarlos"
 #define MyAppPublisherURL "https://buymeacoffee.com/ajaycarlos"
@@ -28,13 +37,27 @@ DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 ; Windows 7 SP1 minimum (6.1sp1), also supports Windows 8/8.1/10/11
 MinVersion=6.1sp1
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+#if MyAppArch == "x86"
+  #if VER >= 0x06030000
+    ArchitecturesAllowed=x86compatible
+  #else
+    ArchitecturesAllowed=x86 x64
+  #endif
+  OutputBaseFilename=SMOL-{#MyAppVersion}-x86-Setup
+#else
+  #if VER >= 0x06030000
+    ArchitecturesAllowed=x64compatible
+    ArchitecturesInstallIn64BitMode=x64compatible
+  #else
+    ArchitecturesAllowed=x64
+    ArchitecturesInstallIn64BitMode=x64
+  #endif
+  OutputBaseFilename=SMOL-{#MyAppVersion}-Setup
+#endif
 ; Allow per-user installation without admin UAC by default
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\..\dist
-OutputBaseFilename=SMOL-{#MyAppVersion}-Setup
 SetupIconFile=..\..\assets\icons\smol.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 ChangesAssociations=yes
@@ -52,7 +75,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "autostart"; Description: "Launch SMOL automatically when signing in to Windows"; GroupDescription: "Startup:"
 
 [Files]
-Source: "..\..\dist\smol\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyAppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\assets\icons\smol.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

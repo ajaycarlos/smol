@@ -143,10 +143,53 @@ def _is_usable_executable(candidate: Path) -> bool:
     return os.access(str(candidate), os.X_OK)
 
 
+def _is_64bit_python() -> bool:
+    """Return True when the current Python interpreter is 64-bit."""
+    return sys.maxsize > 2**32
+
+
+def _is_64bit_windows_os() -> bool:
+    """Return True when running on 64-bit Windows (native or WOW64)."""
+    if sys.platform != "win32":
+        return False
+    if _is_64bit_python():
+        return True
+    arch = os.environ.get("PROCESSOR_ARCHITECTURE", "").strip().upper()
+    wow64_arch = os.environ.get("PROCESSOR_ARCHITEW6432", "").strip().upper()
+    return arch in ("AMD64", "ARM64") or wow64_arch in ("AMD64", "ARM64")
+
+
+def _windows_arch_subdir() -> str:
+    """Return the preferred Windows bundled binaries architecture subdir ('x64' or 'x86')."""
+    return "x64" if _is_64bit_python() else "x86"
+
+
+def _windows_program_files_dirs() -> List[str]:
+    """Return unique Windows Program Files base paths including WOW64 ProgramW6432."""
+    raw = [
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        os.environ.get("ProgramW6432", ""),
+    ]
+    dirs: List[str] = []
+    seen = set()
+    for entry in raw:
+        cleaned = (entry or "").strip()
+        if cleaned and cleaned.lower() not in seen:
+            seen.add(cleaned.lower())
+            dirs.append(cleaned)
+    return dirs
+
+
 def _iter_ghostscript_candidates(extra_search_dirs: Optional[List[Path]] = None) -> List[Path]:
     """Return ordered unique Ghostscript candidate paths (bundled, PATH, standard dirs)."""
     if sys.platform == "win32":
-        exe_names = ["gswin64c.exe", "gswin32c.exe", "gs.exe"]
+        if not _is_64bit_windows_os():
+            exe_names = ["gswin32c.exe", "gs.exe"]
+        elif not _is_64bit_python():
+            exe_names = ["gswin32c.exe", "gswin64c.exe", "gs.exe"]
+        else:
+            exe_names = ["gswin64c.exe", "gswin32c.exe", "gs.exe"]
         os_subdir = "windows"
     else:
         exe_names = ["gs"]
@@ -156,7 +199,11 @@ def _iter_ghostscript_candidates(extra_search_dirs: Optional[List[Path]] = None)
     if extra_search_dirs:
         search_dirs.extend(extra_search_dirs)
 
+    win_arch = _windows_arch_subdir() if sys.platform == "win32" else None
     for root in _get_bundle_roots():
+        if win_arch is not None:
+            search_dirs.append(root / "binaries" / os_subdir / win_arch)
+            search_dirs.append(root / "binaries" / os_subdir / win_arch / "bin")
         search_dirs.append(root / "binaries" / os_subdir)
         search_dirs.append(root / "binaries" / os_subdir / "bin")
         search_dirs.append(root / "binaries")
@@ -183,19 +230,14 @@ def _iter_ghostscript_candidates(extra_search_dirs: Optional[List[Path]] = None)
         if found:
             _add(Path(found))
 
-    # 3. Standard Windows Ghostscript installation paths
+    # 3. Standard Windows Ghostscript installation paths (32-bit & 64-bit)
     if sys.platform == "win32":
-        program_dirs = [
-            os.environ.get("ProgramFiles", r"C:\Program Files"),
-            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-        ]
-        for base in program_dirs:
-            if not base:
-                continue
-            pattern = os.path.join(base, "gs", "gs*", "bin", "gswin64c.exe")
-            matches = sorted(glob.glob(pattern), reverse=True)
-            for match in matches:
-                _add(Path(match))
+        for base in _windows_program_files_dirs():
+            for name in exe_names:
+                pattern = os.path.join(base, "gs", "gs*", "bin", name)
+                matches = sorted(glob.glob(pattern), reverse=True)
+                for match in matches:
+                    _add(Path(match))
 
     return candidates
 
@@ -219,7 +261,11 @@ def _iter_ffmpeg_candidates(extra_search_dirs: Optional[List[Path]] = None) -> L
     if extra_search_dirs:
         search_dirs.extend(extra_search_dirs)
 
+    win_arch = _windows_arch_subdir() if sys.platform == "win32" else None
     for root in _get_bundle_roots():
+        if win_arch is not None:
+            search_dirs.append(root / "binaries" / os_subdir / win_arch)
+            search_dirs.append(root / "binaries" / os_subdir / win_arch / "bin")
         search_dirs.append(root / "binaries" / os_subdir)
         search_dirs.append(root / "binaries" / os_subdir / "bin")
         search_dirs.append(root / "binaries")

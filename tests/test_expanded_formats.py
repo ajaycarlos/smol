@@ -11,7 +11,7 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, features as pil_features
 
 from smol.config.defaults import DEFAULT_CONFIG
 from smol.core.models import (
@@ -77,25 +77,26 @@ class TestExpandedFormats(unittest.TestCase):
         self.assertLessEqual(res_tif.compressed_size, 200 * 1000)
         self.assertLess(res_tif.compressed_size, tif_path.stat().st_size)
 
-        # 2. AVIF -> compresses cleanly
-        avif_path = self.root / "hero.avif"
-        self._noisy_image(900, 600, seed=2).save(str(avif_path), format="AVIF", quality=95)
-        self.assertEqual(identify_file_type(avif_path), FileType.IMAGE)
-        self.assertTrue(is_supported_drop_path(avif_path))
-        res_avif = self.pipeline.process_single(
-            CompressionJob(
-                source_path=avif_path,
-                target_override=DropTargetOverride(
-                    mode=CompressionMode.SMALLEST,
-                    target_bytes=None,
-                    label="Smallest",
-                    size_suffix="_smallest",
-                ),
+        # 2. AVIF -> compresses cleanly when Pillow has native AVIF support (Pillow 11+)
+        if pil_features.check("avif"):
+            avif_path = self.root / "hero.avif"
+            self._noisy_image(900, 600, seed=2).save(str(avif_path), format="AVIF", quality=95)
+            self.assertEqual(identify_file_type(avif_path), FileType.IMAGE)
+            self.assertTrue(is_supported_drop_path(avif_path))
+            res_avif = self.pipeline.process_single(
+                CompressionJob(
+                    source_path=avif_path,
+                    target_override=DropTargetOverride(
+                        mode=CompressionMode.SMALLEST,
+                        target_bytes=None,
+                        label="Smallest",
+                        size_suffix="_smallest",
+                    ),
+                )
             )
-        )
-        self.assertIn(res_avif.status, (JobStatus.SUCCESS, JobStatus.SKIPPED))
-        if res_avif.output_path is not None:
-            self.assertLess(res_avif.compressed_size, avif_path.stat().st_size)
+            self.assertIn(res_avif.status, (JobStatus.SUCCESS, JobStatus.SKIPPED))
+            if res_avif.output_path is not None:
+                self.assertLess(res_avif.compressed_size, avif_path.stat().st_size)
 
         # 3. Animated GIF -> shrinks while preserving all frames
         gif_path = self.root / "anim.gif"

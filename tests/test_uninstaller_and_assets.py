@@ -561,6 +561,24 @@ class TestUninstallerAndAssets(unittest.TestCase):
         scoop = (repo_root / "packaging" / "scoop" / "smol.json").read_text(encoding="utf-8")
         self.assertIn('"version": "6.0.0"', scoop)
         self.assertIn("https://github.com/ajaycarlos/smol", scoop)
+        self.assertIn('"32bit"', scoop)
+        self.assertIn("SMOL-6.0.0-x86-portable.zip", scoop)
+
+        # Verify x86 (Win7 + Win10 32-bit) build & release configuration
+        self.assertIn('#if MyAppArch == "x86"', iss_text)
+        self.assertIn("OutputBaseFilename=SMOL-{#MyAppVersion}-x86-Setup", iss_text)
+        self.assertIn("0x06030000", iss_text)
+
+        release_yml = (repo_root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertIn("build-windows-x86:", release_yml)
+        self.assertIn("architecture: 'x86'", release_yml)
+        self.assertIn("build/requirements-win7.txt", release_yml)
+        self.assertIn("SMOL-portable-x86.zip", release_yml)
+        self.assertIn("innosetup-6.2.2.exe", release_yml)
+
+        build_ps1 = (repo_root / "build" / "scripts" / "build_windows.ps1").read_text(encoding="utf-8")
+        self.assertIn("SMOL-$AppVersion-x86-portable.zip", build_ps1)
+        self.assertIn("SMOL-$AppVersion-x86-Setup.exe", build_ps1)
 
 
 if __name__ == "__main__":

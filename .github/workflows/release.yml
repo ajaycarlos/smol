@@ -124,15 +124,19 @@ jobs:
         run: |
           choco install innosetup --no-progress
 
-      - name: Compile Inno Setup installer
+      - name: Compile Inno Setup installer (x64)
+        shell: pwsh
         run: |
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" build\windows\smol_setup.iss
+          $InitContent = Get-Content -Path "src\smol\__init__.py" -Raw -Encoding UTF8
+          $AppVersion = [regex]::Match($InitContent, '__version__\s*=\s*["'']([^"'']+)["'']').Groups[1].Value.Trim()
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$AppVersion" "/DMyAppArch=x64" build\windows\smol_setup.iss
 
-      - name: Create portable ZIP
+      - name: Create portable ZIP (x64)
+        shell: pwsh
         run: |
           Compress-Archive -Path "dist\smol\*" -DestinationPath "dist\SMOL-portable-win64.zip"
 
-      - name: Upload Windows release artifacts
+      - name: Upload Windows x64 release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-installers
@@ -140,8 +144,96 @@ jobs:
             dist/SMOL-portable-win64.zip
             dist/SMOL-*-Setup.exe
 
+  build-windows-x86:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name || github.ref }}
+
+      - name: Set up Python 3.8.10 (x86 for Windows 7 SP1 & Windows 10 32-bit)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.8.10'
+          architecture: 'x86'
+          cache: pip
+          cache-dependency-path: build/requirements-win7.txt
+
+      - name: Verify 32-bit Python environment
+        shell: pwsh
+        run: |
+          python -c "import sys; print(sys.version); assert sys.maxsize <= 2**32, 'Expected 32-bit Python'"
+
+      - name: Install Windows 7 / x86 pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r build/requirements-win7.txt
+
+      - name: Run test suite (offscreen, x86)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONPATH: src
+          PYTHONUNBUFFERED: "1"
+          PYTHONFAULTHANDLER: "1"
+        run: |
+          python -m unittest discover -s tests -v
+
+      - name: Build Windows 32-bit (x86) executable
+        run: |
+          python -m PyInstaller build/pyinstaller_win.spec --noconfirm --clean
+
+      - name: Verify generated smol.exe is 32-bit x86 PE
+        shell: pwsh
+        run: |
+          python -c "import struct; data = open('dist/smol/smol.exe', 'rb').read(4096); assert data[:2] == b'MZ'; pe_off = struct.unpack_from('<I', data, 0x3C)[0]; assert data[pe_off:pe_off+4] == b'PE\x00\x00'; machine = struct.unpack_from('<H', data, pe_off+4)[0]; print(f'PE machine: 0x{machine:04x}'); assert machine == 0x014C, f'Expected IMAGE_FILE_MACHINE_I386 (0x014c), got 0x{machine:04x}'"
+
+      - name: Install Inno Setup 6.2.2 (Win7-compatible)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          choco install innosetup --version=6.2.2 --no-progress --allow-downgrade
+          $global:LASTEXITCODE = 0
+          $IsccVer = if (Test-Path $Iscc) { (Get-Item $Iscc).VersionInfo.ProductVersion } else { "" }
+          if (-not $IsccVer.StartsWith("6.2.2")) {
+            Write-Host "Chocolatey Inno Setup 6.2.2 unavailable (found '$IsccVer'); downloading official issrc 6.2.2 installer..."
+            $Installer = "$env:TEMP\innosetup-6.2.2.exe"
+            Invoke-WebRequest -Uri "https://github.com/jrsoftware/issrc/releases/download/is-6_2_2/innosetup-6.2.2.exe" -OutFile $Installer
+            Start-Process -FilePath $Installer -ArgumentList "/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait
+          }
+          if (-not (Test-Path $Iscc)) {
+            throw "Inno Setup 6.2.2 ISCC.exe could not be installed."
+          }
+          Write-Host ("Using ISCC.exe version: " + (Get-Item $Iscc).VersionInfo.ProductVersion)
+
+      - name: Compile Inno Setup installer (x86)
+        shell: pwsh
+        run: |
+          $InitContent = Get-Content -Path "src\smol\__init__.py" -Raw -Encoding UTF8
+          $AppVersion = [regex]::Match($InitContent, '__version__\s*=\s*["'']([^"'']+)["'']').Groups[1].Value.Trim()
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$AppVersion" "/DMyAppArch=x86" build\windows\smol_setup.iss
+
+      - name: Create portable ZIP (x86) and verify outputs
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist\smol\*" -DestinationPath "dist\SMOL-portable-x86.zip"
+          Get-Item "dist\SMOL-portable-x86.zip", "dist\SMOL-*-x86-Setup.exe" | ForEach-Object {
+            if ($_.Length -le 0) { throw "Artifact $($_.FullName) is empty!" }
+            $_ | Format-List Name, Length
+          }
+
+      - name: Upload Windows x86 release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86-installers
+          path: |
+            dist/SMOL-portable-x86.zip
+            dist/SMOL-*-x86-Setup.exe
+
   publish-release:
-    needs: [build-linux, build-windows]
+    needs: [build-linux, build-windows, build-windows-x86]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -155,10 +247,16 @@ jobs:
           name: linux-installers
           path: release-assets/
 
-      - name: Download Windows artifacts
+      - name: Download Windows x64 artifacts
         uses: actions/download-artifact@v4
         with:
           name: windows-installers
+          path: release-assets/
+
+      - name: Download Windows x86 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x86-installers
           path: release-assets/
 
       - name: Determine version and tag
@@ -181,9 +279,8 @@ jobs:
       - name: Rename artifacts with version
         run: |
           cd release-assets
-          for f in SMOL-portable-win64.zip; do
-            [ -f "$f" ] && mv "$f" "SMOL-${{ steps.version.outputs.version }}-win64-portable.zip" || true
-          done
+          [ -f "SMOL-portable-win64.zip" ] && mv "SMOL-portable-win64.zip" "SMOL-${{ steps.version.outputs.version }}-win64-portable.zip" || true
+          [ -f "SMOL-portable-x86.zip" ] && mv "SMOL-portable-x86.zip" "SMOL-${{ steps.version.outputs.version }}-x86-portable.zip" || true
           ls -la
 
       - name: Publish GitHub Release
