@@ -89,6 +89,17 @@ Pre-built release assets are published directly on **[GitHub Releases](https://g
 | **Windows (7 SP1 / 10 `x86` 32-bit)** | `SMOL-*-x86-Setup.exe` | Inno Setup Installer (32-bit) | Double-click to install (per-user, Win7 SP1 + Win10 32-bit) |
 | **Windows (7 SP1 / 10 `x86` Portable)** | `SMOL-*-x86-portable.zip` | Portable ZIP (32-bit) | Extract and launch `smol.exe` directly |
 
+### Compatibility & Testing Status
+- **Verified working:**
+  - **Windows 11** — tested and working properly.
+  - **Linux** — tested mainly on Linux Mint and expected to work across other Linux distributions.
+  - **Windows 10 (64-bit)** — tested and working properly.
+  - **Windows 7 (64-bit)** — tested and working properly.
+- **Not yet tested:**
+  - **Windows 10 (32-bit)** — not tested yet.
+- **Legacy / experimental caveat:**
+  - **Windows 7 (32-bit)** — may fail to launch or run reliably on unpatched/offline systems due to missing Windows 7 SP1 Universal C Runtime (`KB2999226` / `api-ms-win-crt-runtime-l1-1-0.dll`) and VC++ runtime prerequisites or legacy OS limitations.
+
 ### Debian / Ubuntu / Linux Mint (APT Repository)
 ```bash
 curl -fsSL https://ajaycarlos.github.io/smol/smol-archive-keyring.gpg | sudo tee /usr/share/keyrings/smol-archive-keyring.gpg >/dev/null
