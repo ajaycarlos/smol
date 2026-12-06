@@ -1320,8 +1320,19 @@ class ImageCompressor:
         for frame in frames:
             scaled = ImageCompressor._resize_for_scale(frame, scale, fast=False)
             if colors is not None:
-                rgba = scaled.convert("RGBA") if scaled.mode != "RGBA" else scaled
-                q_frame = rgba.quantize(colors=colors, method=_FASTOCTREE, dither=_DITHER_NONE)
+                has_alpha = (
+                    scaled.mode in ("RGBA", "LA")
+                    and scaled.convert("RGBA").getchannel("A").getextrema()[0] < 255
+                ) or (scaled.mode == "P" and "transparency" in scaled.info)
+                if has_alpha:
+                    rgba = scaled.convert("RGBA") if scaled.mode != "RGBA" else scaled
+                    q_frame = rgba.quantize(colors=colors, method=_FASTOCTREE, dither=_DITHER_NONE)
+                else:
+                    rgb = scaled.convert("RGB") if scaled.mode != "RGB" else scaled
+                    try:
+                        q_frame = rgb.quantize(colors=colors, method=_MAXCOVERAGE, dither=_DITHER_NONE)
+                    except Exception:
+                        q_frame = rgb.quantize(colors=colors, method=_MEDIANCUT, dither=_DITHER_NONE)
                 prepared.append(q_frame)
             elif scaled.mode != "P":
                 prepared.append(scaled.convert("P", palette=Image.ADAPTIVE, colors=256))
