@@ -1133,14 +1133,24 @@ class AppController(QObject):
                     sub = "No Ghostscript"
                 elif "ffmpeg" in err_txt:
                     sub = "No FFmpeg"
+                elif "avif support is unavailable" in err_txt:
+                    sub = "AVIF unavailable"
+                elif "target size exceeded" in err_txt or "could not compress" in err_txt:
+                    sub = "Target unmet"
                 elif "folder" in err_txt:
                     sub = "Folder"
                 elif "empty" in err_txt:
                     sub = "Empty file"
-                elif "not found" in err_txt:
+                elif "broken symbolic link" in err_txt or "not found" in err_txt:
                     sub = "Not found"
-                else:
+                elif "permission" in err_txt or "cannot read" in err_txt:
+                    sub = "Read error"
+                elif "unsupported format" in err_txt:
                     sub = "Unsupported"
+                elif "does not look like a valid" in err_txt or "not a valid" in err_txt:
+                    sub = "Invalid file"
+                else:
+                    sub = "Failed"
             else:
                 sub = f"{total} failed"
             self.donut.show_outcome(DonutState.ERROR, title, sub, auto_hide_ms=1900)

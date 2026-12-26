@@ -76,7 +76,7 @@ from smol.config.store import (
     get_default_config_path,
     normalize_trigger_key,
 )
-from smol.core.validators import is_supported_drop_path
+from smol.core.validators import build_file_dialog_filter, is_supported_drop_path
 from smol.platform.base import PlatformCapabilities
 from smol.ui.batch_queue_view import BatchQueueView
 from smol.ui.icons import draw_vector_icon, make_vector_qicon
@@ -700,9 +700,7 @@ class MainWindow(QMainWindow):
             self,
             "Select files to compress with SMOL",
             str(Path.home()),
-            "Supported Files (*.jpg *.jpeg *.png *.webp *.avif *.gif *.tif *.tiff *.pdf "
-            "*.docx *.pptx *.xlsx *.odt *.ods *.odp *.epub *.svg *.zip "
-            "*.mp4 *.mov *.mkv *.webm *.mp3 *.m4a *.ogg *.opus);;All Files (*)",
+            build_file_dialog_filter(),
             options=QFileDialog.Options(),
         )
         if chosen:

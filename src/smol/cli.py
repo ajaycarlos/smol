@@ -5,6 +5,7 @@ clipboard compression, and machine-readable JSON output.
 """
 
 import argparse
+from copy import deepcopy
 from dataclasses import asdict
 import json
 import os
@@ -210,6 +211,11 @@ def _collect_target_files(file_args: List[str]) -> List[Path]:
     for item in file_args:
         path = Path(item).expanduser()
         if not path.exists():
+            # Preserve explicit missing/broken-symlink arguments so pipeline emits exact error
+            key = str(path)
+            if key not in seen:
+                seen.add(key)
+                collected.append(path)
             continue
         if path.is_file():
             res = path.resolve()
@@ -312,7 +318,10 @@ def execute_cli(argv: Optional[Sequence[str]] = None) -> int:
     quality_pref = quality_map.get(args.quality, QualityPreference.BALANCED)
 
     # Base configuration overrides
-    config = dict(DEFAULT_CONFIG)
+    config = deepcopy(DEFAULT_CONFIG)
+    for section_key in ("image", "pdf", "document", "media"):
+        if isinstance(config.get(section_key), dict):
+            config[section_key]["quality_preference"] = quality_pref.value
     if args.output_dir:
         out_dir = Path(args.output_dir).expanduser()
         out_dir.mkdir(parents=True, exist_ok=True)

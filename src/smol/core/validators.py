@@ -13,8 +13,6 @@ from PIL import features as _pil_features
 
 from smol.core.models import FileType
 
-_AVIF_SUPPORTED = bool(_pil_features.check("avif"))
-
 SUPPORTED_IMAGE_EXTS = {
     ".jpg",
     ".jpeg",
@@ -23,15 +21,15 @@ SUPPORTED_IMAGE_EXTS = {
     ".tif",
     ".tiff",
     ".gif",
+    ".avif",
 }
-if _AVIF_SUPPORTED:
-    SUPPORTED_IMAGE_EXTS.add(".avif")
 
 SUPPORTED_PDF_EXTS = {".pdf"}
 SUPPORTED_DOCUMENT_EXTS = {".docx", ".pptx", ".xlsx", ".odt", ".ods", ".odp", ".epub", ".svg"}
 SUPPORTED_ARCHIVE_EXTS = {".zip"}
 SUPPORTED_AUDIO_EXTS = {".mp3", ".m4a", ".ogg", ".opus"}
 SUPPORTED_VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
+SUPPORTED_MEDIA_EXTS = SUPPORTED_AUDIO_EXTS | SUPPORTED_VIDEO_EXTS
 
 SUPPORTED_EXTENSIONS = (
     SUPPORTED_IMAGE_EXTS
@@ -41,6 +39,17 @@ SUPPORTED_EXTENSIONS = (
     | SUPPORTED_AUDIO_EXTS
     | SUPPORTED_VIDEO_EXTS
 )
+
+
+def is_avif_codec_available() -> bool:
+    """Return True when the active Pillow build can encode/decode AVIF."""
+    return bool(_pil_features.check("avif"))
+
+
+def build_file_dialog_filter() -> str:
+    """Build the QFileDialog filter string directly from the format registry."""
+    patterns = " ".join(f"*{ext}" for ext in sorted(SUPPORTED_EXTENSIONS))
+    return f"Supported Files ({patterns});;All Files (*)"
 
 
 @dataclass
@@ -53,7 +62,7 @@ class ValidationResult:
     error_message: Optional[str] = None
 
 
-def _read_header(path: Path, size: int = 1024) -> bytes:
+def _read_header(path: Path, size: int = 4096) -> bytes:
     with path.open("rb") as handle:
         return handle.read(size)
 
@@ -71,7 +80,7 @@ def _matches_webp(header: bytes) -> bool:
 
 
 def _matches_tiff(header: bytes) -> bool:
-    return len(header) >= 4 and header[:4] in (b"II*\x00", b"MM\x00*")
+    return len(header) >= 4 and header[:4] in (b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+")
 
 
 def _matches_gif(header: bytes) -> bool:
@@ -79,11 +88,12 @@ def _matches_gif(header: bytes) -> bool:
 
 
 def _matches_avif(header: bytes) -> bool:
-    return (
-        len(header) >= 12
-        and header[4:8] == b"ftyp"
-        and (b"avif" in header[:32] or b"avis" in header[:32])
-    )
+    if len(header) < 12 or header[4:8] != b"ftyp":
+        return False
+    box_size = int.from_bytes(header[0:4], "big")
+    scan_end = min(len(header), max(64, box_size if 16 <= box_size <= 256 else 64))
+    brands = header[8:scan_end]
+    return b"avif" in brands or b"avis" in brands or b"avio" in brands
 
 
 def _matches_pdf(header: bytes) -> bool:
@@ -106,6 +116,18 @@ def _matches_svg(header: bytes) -> bool:
 
 def _matches_isobmff(header: bytes) -> bool:
     return len(header) >= 12 and header[4:8] == b"ftyp"
+
+
+def _matches_mov(header: bytes) -> bool:
+    return len(header) >= 8 and header[4:8] in (
+        b"ftyp",
+        b"moov",
+        b"mdat",
+        b"wide",
+        b"free",
+        b"skip",
+        b"pnot",
+    )
 
 
 def _matches_ebml(header: bytes) -> bool:
@@ -159,8 +181,10 @@ def _matches_magic(suffix: str, header: bytes) -> bool:
         return _matches_svg(header)
     if suffix in (".docx", ".pptx", ".xlsx", ".odt", ".ods", ".odp", ".epub", ".zip"):
         return _matches_zip_container(header)
-    if suffix in (".mp4", ".mov", ".m4a"):
+    if suffix in (".mp4", ".m4a"):
         return _matches_isobmff(header)
+    if suffix == ".mov":
+        return _matches_mov(header)
     if suffix in (".mkv", ".webm"):
         return _matches_ebml(header)
     if suffix == ".mp3":
@@ -172,6 +196,7 @@ def _matches_magic(suffix: str, header: bytes) -> bool:
 
 def identify_file_type(path: Path) -> FileType:
     """Determine the file category based on extension and magic bytes when readable."""
+    path = Path(path).expanduser()
     suffix = path.suffix.lower()
     if suffix not in SUPPORTED_EXTENSIONS:
         return FileType.UNKNOWN
@@ -187,12 +212,19 @@ def identify_file_type(path: Path) -> FileType:
             return _file_type_for_extension(suffix)
         return FileType.UNKNOWN
 
+    if path.is_symlink():
+        # Broken symlink cannot be read
+        return FileType.UNKNOWN
+
     # Extension-only fallback for non-existent paths in pure helper checks
     return _file_type_for_extension(suffix)
 
 
 def is_supported_drop_path(path: Path) -> bool:
     """Fast hover-time check returning True when path is a compressible supported file."""
+    path = Path(path).expanduser()
+    if path.is_symlink() and not path.exists():
+        return False
     if path.exists():
         if not path.is_file():
             return False
@@ -206,6 +238,12 @@ def is_supported_drop_path(path: Path) -> bool:
 
 def validate_input_file(path: Path) -> ValidationResult:
     """Validate that path is a supported, non-empty, readable file."""
+    path = Path(path).expanduser()
+    if path.is_symlink() and not path.exists():
+        return ValidationResult(
+            is_valid=False,
+            error_message=f"Broken symbolic link: '{path.name}' target was not found.",
+        )
     if not path.exists():
         return ValidationResult(
             is_valid=False,
@@ -240,6 +278,16 @@ def validate_input_file(path: Path) -> ValidationResult:
             ),
         )
 
+    if suffix == ".avif" and not is_avif_codec_available():
+        return ValidationResult(
+            is_valid=False,
+            file_type=FileType.IMAGE,
+            error_message=(
+                f"AVIF support is unavailable for '{path.name}': "
+                "the installed Pillow build lacks AVIF codec support."
+            ),
+        )
+
     try:
         file_size = path.stat().st_size
     except OSError as exc:
@@ -266,6 +314,7 @@ def validate_input_file(path: Path) -> ValidationResult:
         label = suffix.lstrip(".").upper()
         return ValidationResult(
             is_valid=False,
+            file_type=_file_type_for_extension(suffix),
             error_message=f"'{path.name}' does not look like a valid {label} file.",
         )
 
@@ -274,6 +323,7 @@ def validate_input_file(path: Path) -> ValidationResult:
             label = suffix.lstrip(".").upper()
             return ValidationResult(
                 is_valid=False,
+                file_type=_file_type_for_extension(suffix),
                 error_message=f"'{path.name}' is not a valid {label} archive.",
             )
 

@@ -180,7 +180,7 @@ class TestCompressionPipeline(unittest.TestCase):
 
         self.assertEqual(img_src.read_bytes(), img_orig_bytes)
 
-    def test_pipeline_post_conditions_downgrade_over_target_and_drop_bloated_output(self) -> None:
+    def test_pipeline_post_conditions_reject_over_target_and_drop_bloated_output(self) -> None:
         src = self.root / "tiny.jpg"
         Image.new("RGB", (200, 200), (40, 80, 120)).save(str(src), "JPEG", quality=85)
         orig_size = src.stat().st_size
@@ -199,9 +199,12 @@ class TestCompressionPipeline(unittest.TestCase):
         )
         with patch.object(self.pipeline.image_compressor, "compress_job", side_effect=fake_over_target):
             res1 = self.pipeline.process_single(CompressionJob(source_path=src, target_override=override_tight))
-        self.assertEqual(res1.status, JobStatus.WARNING)
+        self.assertEqual(res1.status, JobStatus.ERROR)
         self.assertFalse(res1.target_met)
-        self.assertIn("was not reached", res1.summary_message.lower())
+        self.assertIsNone(res1.output_path)
+        self.assertFalse((self.root / "tiny_1KB.jpg").exists())
+        self.assertIn("target size exceeded", (res1.error_message or "").lower())
+        self.assertIn(f"{1024:,} B", res1.error_message or "")
 
         def fake_bloated(job, settings, progress_cb=None, is_cancelled=None):
             job.output_path.write_bytes(b"\xff\xd8" + b"y" * (orig_size + 500))
@@ -216,12 +219,14 @@ class TestCompressionPipeline(unittest.TestCase):
         )
         with patch.object(self.pipeline.image_compressor, "compress_job", side_effect=fake_bloated):
             res2 = self.pipeline.process_single(CompressionJob(source_path=src, target_override=override_bloated))
+        self.assertEqual(res2.status, JobStatus.ERROR)
+        self.assertFalse(res2.target_met)
         self.assertIsNone(res2.output_path)
         self.assertTrue(res2.kept_smaller_original)
-        self.assertEqual(res2.compressed_size, orig_size)
         self.assertFalse((self.root / "tiny_1KB_bloated.jpg").exists())
+        self.assertIn(f"{orig_size:,} B", res2.error_message or "")
 
-    def test_oversized_output_is_verified_and_renamed_away_from_misleading_target_suffix(self) -> None:
+    def test_oversized_output_is_rejected_without_writing_file_and_reports_actual_vs_target(self) -> None:
         src = self.root / "heavy_scan.jpg"
         rng = random.Random(55)
         im = Image.new("RGB", (1400, 1000))
@@ -249,15 +254,93 @@ class TestCompressionPipeline(unittest.TestCase):
         with patch.object(self.pipeline.image_compressor, "compress_job", side_effect=fake_oversized_143kb):
             res = self.pipeline.process_single(CompressionJob(source_path=src, target_override=override_50kb))
 
-        self.assertEqual(res.status, JobStatus.WARNING)
+        self.assertEqual(res.status, JobStatus.ERROR)
         self.assertFalse(res.target_met)
-        self.assertIsNotNone(res.output_path)
-        self.assertTrue(res.output_path.exists())  # type: ignore[union-attr]
-        self.assertNotIn("_50KB", res.output_path.name)  # type: ignore[union-attr]
-        self.assertIn("_144KB", res.output_path.name)  # type: ignore[union-attr]
+        self.assertIsNone(res.output_path)
         self.assertFalse((self.root / "heavy_scan_50KB.jpg").exists())
-        self.assertEqual(res.compressed_size, 143_202)
-        self.assertIn("was not reached", res.summary_message.lower())
+        self.assertEqual(res.metadata.get("attempted_size"), 143_202)
+        self.assertIn("143,202 B", res.error_message or "")
+        self.assertIn("50,000 B", res.error_message or "")
+
+    def test_post_encode_fallback_recovers_oversized_first_pass(self) -> None:
+        src = self.root / "recover.jpg"
+        Image.new("RGB", (400, 300), (40, 80, 120)).save(str(src), "JPEG", quality=95)
+        orig_size = src.stat().st_size
+        calls = []
+
+        def fake_two_pass(job, settings, progress_cb=None, is_cancelled=None):
+            calls.append(settings.quality_preference.value)
+            if len(calls) == 1:
+                job.output_path.write_bytes(b"\xff\xd8" + b"a" * max(10, orig_size - 50))
+                job.compressed_size = job.output_path.stat().st_size
+                job.status = JobStatus.WARNING
+                job.target_met = False
+            else:
+                job.output_path.write_bytes(b"\xff\xd8" + b"b" * 100)
+                job.compressed_size = 102
+                job.status = JobStatus.SUCCESS
+                job.target_met = True
+            return job
+
+        override = DropTargetOverride(
+            mode=CompressionMode.TARGET_SIZE,
+            target_bytes=500,
+            label="500 B",
+            size_suffix="_500B",
+        )
+        with patch.object(self.pipeline.image_compressor, "compress_job", side_effect=fake_two_pass):
+            res = self.pipeline.process_single(CompressionJob(source_path=src, target_override=override))
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1], "max_compact")
+        self.assertEqual(res.status, JobStatus.SUCCESS)
+        self.assertTrue(res.target_met)
+        self.assertIsNotNone(res.output_path)
+        self.assertLessEqual(res.output_path.stat().st_size, 500)  # type: ignore[union-attr]
+
+    def test_near_target_convergence_avoids_severe_undershoot_for_100kb_and_50kb(self) -> None:
+        rng = random.Random(2026)
+        im = Image.new("RGB", (2000, 1400))
+        draw = ImageDraw.Draw(im)
+        for y in range(0, 1400, 10):
+            for x in range(0, 2000, 10):
+                draw.rectangle(
+                    (x, y, x + 9, y + 9),
+                    fill=(rng.randint(0, 255), rng.randint(0, 255), rng.randint(0, 255)),
+                )
+        for ext, fmt in ((".jpg", "JPEG"), (".png", "PNG"), (".webp", "WEBP")):
+            src = self.root / f"conv{ext}"
+            if fmt == "PNG":
+                im.save(str(src), fmt, compress_level=1)
+            else:
+                im.save(str(src), fmt, quality=98)
+            for target in (50 * 1000, 100 * 1000):
+                res = self.pipeline.process_single(
+                    CompressionJob(
+                        source_path=src,
+                        target_override=DropTargetOverride(
+                            mode=CompressionMode.TARGET_SIZE,
+                            target_bytes=target,
+                            size_suffix=f"_{target // 1000}KB",
+                        ),
+                    )
+                )
+                self.assertEqual(res.status, JobStatus.SUCCESS, f"{ext} target={target}: {res.error_message}")
+                self.assertTrue(res.target_met)
+                disk_sz = res.output_path.stat().st_size  # type: ignore[union-attr]
+                self.assertLessEqual(disk_sz, target)
+                if fmt in ("JPEG", "WEBP"):
+                    # Continuous quality codecs should converge tightly under target
+                    self.assertGreaterEqual(
+                        disk_sz,
+                        int(target * 0.80),
+                        f"{ext} target={target} undershot severely: {disk_sz}",
+                    )
+                else:
+                    # PNG uses discrete palette levels; ensure it picked max quality at full res
+                    self.assertIn("s1.0", res.strategy_used, f"PNG downscaled unnecessarily: {res.strategy_used}")
+                    expected_strat = "quant256" if target == 100 * 1000 else "quant16"
+                    self.assertIn(expected_strat, res.strategy_used)
 
 
 if __name__ == "__main__":

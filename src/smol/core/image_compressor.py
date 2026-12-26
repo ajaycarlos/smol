@@ -181,8 +181,8 @@ class ImageCompressor:
                 base_img = base_img.convert("RGBA" if "A" in base_img.mode else "RGB")
             elif fmt == "TIFF" and base_img.mode not in ("RGB", "RGBA", "L", "P"):
                 base_img = base_img.convert("RGBA" if "A" in base_img.mode else "RGB")
-            elif fmt == "PNG" and base_img.mode == "RGBA":
-                # Drop redundant fully-opaque alpha channel to unlock tighter PNG encoding
+            elif fmt in ("PNG", "TIFF") and base_img.mode == "RGBA":
+                # Drop redundant fully-opaque alpha channel to unlock tighter encoding
                 alpha_extrema = base_img.getchannel("A").getextrema()
                 if alpha_extrema == (255, 255):
                     base_img = base_img.convert("RGB")
@@ -234,27 +234,42 @@ class ImageCompressor:
                 raise CompressionCancelled()
 
             if (
-                fmt != "GIF"
-                and settings.mode == CompressionMode.TARGET_SIZE
+                settings.mode == CompressionMode.TARGET_SIZE
                 and best_temp is not None
                 and best_temp.exists()
             ):
                 best_size = best_temp.stat().st_size
                 if best_size > settings.target_bytes:
-                    best_temp, best_size, best_strategy = self._enforce_target_ceiling(
-                        base_img=base_img,
-                        fmt=fmt,
-                        suffix=suffix,
-                        target_bytes=settings.target_bytes,
-                        profile=profile,
-                        preference=settings.quality_preference,
-                        exif_bytes=exif_bytes,
-                        temp_candidates=temp_candidates,
-                        current_best_path=best_temp,
-                        current_best_size=best_size,
-                        current_best_strategy=best_strategy,
-                        is_cancelled=is_cancelled,
-                    )
+                    if fmt == "GIF":
+                        best_temp, best_size, best_strategy = self._enforce_gif_target_ceiling(
+                            frames=gif_frames if gif_frames else [base_img],
+                            durations=gif_durations,
+                            loop=gif_loop,
+                            suffix=suffix,
+                            target_bytes=settings.target_bytes,
+                            profile=profile,
+                            preference=settings.quality_preference,
+                            temp_candidates=temp_candidates,
+                            current_best_path=best_temp,
+                            current_best_size=best_size,
+                            current_best_strategy=best_strategy,
+                            is_cancelled=is_cancelled,
+                        )
+                    else:
+                        best_temp, best_size, best_strategy = self._enforce_target_ceiling(
+                            base_img=base_img,
+                            fmt=fmt,
+                            suffix=suffix,
+                            target_bytes=settings.target_bytes,
+                            profile=profile,
+                            preference=settings.quality_preference,
+                            exif_bytes=exif_bytes,
+                            temp_candidates=temp_candidates,
+                            current_best_path=best_temp,
+                            current_best_size=best_size,
+                            current_best_strategy=best_strategy,
+                            is_cancelled=is_cancelled,
+                        )
                     best_size = best_temp.stat().st_size
 
             # Size regression guard: never output a larger file than the original
@@ -708,13 +723,14 @@ class ImageCompressor:
                 q_steps = [q for q in (hard_min_q, 10) if 10 <= q <= hard_min_q]
             q_steps = sorted(set(q_steps), reverse=True)
 
+            # Drop EXIF/ICC metadata during strict ceiling enforcement so huge headers cannot overflow target
             for scale in candidate_scales:
                 working_img = self._resize_for_scale(base_img, scale, fast=False)
                 for q in q_steps:
                     if self._cancelled(is_cancelled):
                         raise CompressionCancelled()
                     cand_bytes = self._encode_bytes(
-                        working_img, fmt, q, None, exif_bytes, None, fast_probe=False
+                        working_img, fmt, q, None, None, None, fast_probe=False
                     )
                     strat = f"{fmt.lower()}_guard_s{round(scale, 4)}_q{q}"
                     if len(cand_bytes) < best_size:
@@ -725,6 +741,32 @@ class ImageCompressor:
                             best_path, best_size = self._write_temp_bytes(cand_bytes, suffix, temp_candidates)
                             best_strategy = strat
                         return best_path, best_size, best_strategy
+
+            if preference == QualityPreference.MAX_COMPACT:
+                # Extra bounded downscale pass when hard_min_scale still exceeds target
+                orig_min_dim = min(base_img.width, base_img.height)
+                extra_floor = 16.0 / float(max(1, orig_min_dim))
+                cur = min(candidate_scales) * 0.72 if candidate_scales else 0.5
+                for _ in range(5):
+                    s = max(extra_floor, cur)
+                    if s >= (min(candidate_scales) if candidate_scales else 1.0) - 0.002:
+                        cur *= 0.72
+                        continue
+                    working_img = self._resize_for_scale(base_img, s, fast=False)
+                    if self._cancelled(is_cancelled):
+                        raise CompressionCancelled()
+                    cand_bytes = self._encode_bytes(
+                        working_img, fmt, 10, None, None, None, fast_probe=False
+                    )
+                    strat = f"{fmt.lower()}_guard_s{round(s, 4)}_q10"
+                    if len(cand_bytes) < best_size:
+                        best_path, best_size = self._write_temp_bytes(cand_bytes, suffix, temp_candidates)
+                        best_strategy = strat
+                    if len(cand_bytes) <= target_bytes:
+                        return best_path, best_size, best_strategy
+                    if s <= extra_floor + 1e-4:
+                        break
+                    cur = s * 0.72
             return best_path, best_size, best_strategy
 
         quant_steps = [64, 32] if preference == QualityPreference.HIGH_READABILITY else [32, 16]
@@ -734,7 +776,7 @@ class ImageCompressor:
                 if self._cancelled(is_cancelled):
                     raise CompressionCancelled()
                 cand_bytes = self._encode_bytes(
-                    working_img, "PNG", 90, colors, exif_bytes, None, fast_probe=False, dither=_DITHER_NONE
+                    working_img, "PNG", 90, colors, None, None, fast_probe=False, dither=_DITHER_NONE
                 )
                 strat = f"png_guard_s{round(scale, 4)}_quant{colors}"
                 if len(cand_bytes) < best_size:
@@ -742,6 +784,108 @@ class ImageCompressor:
                     best_strategy = strat
                 if len(cand_bytes) <= target_bytes:
                     return best_path, best_size, best_strategy
+
+        if preference == QualityPreference.MAX_COMPACT:
+            orig_min_dim = min(base_img.width, base_img.height)
+            extra_floor = 16.0 / float(max(1, orig_min_dim))
+            cur = min(candidate_scales) * 0.72 if candidate_scales else 0.5
+            for _ in range(5):
+                s = max(extra_floor, cur)
+                working_img = self._resize_for_scale(base_img, s, fast=False)
+                for colors in (16, 8):
+                    if self._cancelled(is_cancelled):
+                        raise CompressionCancelled()
+                    cand_bytes = self._encode_bytes(
+                        working_img, "PNG", 90, colors, None, None, fast_probe=False, dither=_DITHER_NONE
+                    )
+                    strat = f"png_guard_s{round(s, 4)}_quant{colors}"
+                    if len(cand_bytes) < best_size:
+                        best_path, best_size = self._write_temp_bytes(cand_bytes, suffix, temp_candidates)
+                        best_strategy = strat
+                    if len(cand_bytes) <= target_bytes:
+                        return best_path, best_size, best_strategy
+                if s <= extra_floor + 1e-4:
+                    break
+                cur = s * 0.72
+
+        return best_path, best_size, best_strategy
+
+    def _enforce_gif_target_ceiling(
+        self,
+        frames: List[Image.Image],
+        durations: List[int],
+        loop: int,
+        suffix: str,
+        target_bytes: int,
+        profile: Dict[str, object],
+        preference: QualityPreference,
+        temp_candidates: list,
+        current_best_path: Path,
+        current_best_size: int,
+        current_best_strategy: str,
+        is_cancelled: Optional[Callable[[], bool]],
+    ) -> Tuple[Path, int, str]:
+        """Bounded scale, palette, and frame-subsample fallback for GIF strict ceilings."""
+        best_path = current_best_path
+        best_size = current_best_size
+        best_strategy = current_best_strategy
+        if not frames:
+            return best_path, best_size, best_strategy
+
+        base = frames[0]
+        orig_min_dim = min(base.width, base.height)
+        hard_min_scale = float(profile["hard_min_scale"])  # type: ignore[arg-type]
+        extra_floor = 16.0 / float(max(1, orig_min_dim))
+
+        color_steps = (32, 16) if preference == QualityPreference.HIGH_READABILITY else (16, 8)
+        scale_steps: List[float] = []
+        s = min(hard_min_scale, 0.5)
+        while s >= extra_floor:
+            scale_steps.append(round(s, 4))
+            if s <= extra_floor + 1e-4:
+                break
+            s *= 0.65
+        if not scale_steps:
+            scale_steps.append(round(extra_floor, 4))
+        scale_steps = scale_steps[:4]
+
+        # First try keeping all frames at smaller scales / tighter palettes
+        for scale in scale_steps:
+            for colors in color_steps:
+                if self._cancelled(is_cancelled):
+                    raise CompressionCancelled()
+                cand = self._encode_gif_bytes(frames, durations, loop, scale, colors)
+                strat = f"gif_guard_s{scale}_c{colors}"
+                if len(cand) < best_size:
+                    best_path, best_size = self._write_temp_bytes(cand, suffix, temp_candidates)
+                    best_strategy = strat
+                if len(cand) <= target_bytes:
+                    return best_path, best_size, best_strategy
+
+        # Bounded frame-subsampling fallback only for animated GIFs when still > target
+        if len(frames) > 2 and preference == QualityPreference.MAX_COMPACT:
+            for stride in (2, 3, 4):
+                sub_frames = frames[::stride]
+                if not sub_frames:
+                    continue
+                if durations and len(durations) == len(frames):
+                    sub_durs = [
+                        sum(durations[i:i + stride])
+                        for i in range(0, len(durations), stride)
+                    ]
+                else:
+                    sub_durs = [max(20, (durations[0] if durations else 100) * stride)] * len(sub_frames)
+                for scale in (scale_steps[0], scale_steps[-1]):
+                    for colors in (16, 8):
+                        if self._cancelled(is_cancelled):
+                            raise CompressionCancelled()
+                        cand = self._encode_gif_bytes(sub_frames, sub_durs, loop, scale, colors)
+                        strat = f"gif_guard_f{stride}_s{scale}_c{colors}"
+                        if len(cand) < best_size:
+                            best_path, best_size = self._write_temp_bytes(cand, suffix, temp_candidates)
+                            best_strategy = strat
+                        if len(cand) <= target_bytes:
+                            return best_path, best_size, best_strategy
 
         return best_path, best_size, best_strategy
 
@@ -987,9 +1131,32 @@ class ImageCompressor:
         def finish_hit(hit: Tuple[bytes, str, Image.Image, int, Optional[bytes]]) -> Tuple[Path, int, str]:
             data, strat, w_img, q, icc = hit
             polished = self._polish_winner_bytes(w_img, fmt, q, None, exif_bytes, icc, data)
-            if len(polished) <= target_bytes:
-                return self._write_temp_bytes(polished, suffix, temp_candidates) + (strat,)
-            return self._write_temp_bytes(data, suffix, temp_candidates) + (strat,)
+            chosen = polished if len(polished) <= target_bytes else data
+            chosen_strat = strat
+            # If high-effort final encoding created significant headroom under target,
+            # try stepping quality back up (bounded) so we converge closer to target_bytes.
+            if (
+                fmt in ("JPEG", "WEBP", "AVIF")
+                and len(chosen) < int(target_bytes * 0.88)
+                and q < 95
+            ):
+                lo_q, hi_q = q + 1, 95
+                while lo_q <= hi_q:
+                    if self._cancelled(is_cancelled):
+                        raise CompressionCancelled()
+                    mid_q = (lo_q + hi_q) // 2
+                    up_bytes = self._encode_bytes(
+                        w_img, fmt, mid_q, None, exif_bytes, icc, fast_probe=False
+                    )
+                    if len(up_bytes) <= target_bytes:
+                        if len(up_bytes) > len(chosen):
+                            chosen = up_bytes
+                            scale_tag = strat.split("_q")[0]
+                            chosen_strat = f"{scale_tag}_q{mid_q}"
+                        lo_q = mid_q + 1
+                    else:
+                        hi_q = mid_q - 1
+            return self._write_temp_bytes(chosen, suffix, temp_candidates) + (chosen_strat,)
 
         def search_band(
             low_scale: float,
@@ -1153,7 +1320,7 @@ class ImageCompressor:
                 raise CompressionCancelled()
             w_img = self._resize_for_scale(base_img, scale, fast=False)
             # Fast gate: test deepest quant first; if it still exceeds target_bytes,
-            # lighter quants at this same scale cannot fit either.
+            # verify at compress_level=9 before rejecting (level-4 can be 15-35% larger).
             if len(quants) > 1:
                 deep_q = quants[-1]
                 deep_strat = (
@@ -1166,7 +1333,17 @@ class ImageCompressor:
                 )
                 record(deep_data, deep_strat, w_img, deep_q, use_icc)
                 if len(deep_data) > target_bytes:
-                    return None
+                    if len(deep_data) <= int(target_bytes * 1.45):
+                        deep_data_l9 = self._encode_bytes(
+                            w_img, "PNG", 90, deep_q, exif_bytes, use_icc, fast_probe=False, dither=_DITHER_NONE
+                        )
+                        record(deep_data_l9, deep_strat, w_img, deep_q, use_icc)
+                        if len(deep_data_l9) <= target_bytes:
+                            deep_data = deep_data_l9
+                        else:
+                            return None
+                    else:
+                        return None
                 if len(deep_data) <= search_ceiling:
                     # Try lighter quants (higher quality) from best to worst while keeping under ceiling
                     for colors in quants[:-1]:
@@ -1184,7 +1361,7 @@ class ImageCompressor:
                         if len(data) <= search_ceiling:
                             return data, strat, w_img, colors, use_icc
                     return deep_data, deep_strat, w_img, deep_q, use_icc
-                return None
+                return deep_data, deep_strat, w_img, deep_q, use_icc
 
             for colors in quants:
                 if self._cancelled(is_cancelled):
@@ -1218,8 +1395,23 @@ class ImageCompressor:
         ) -> Tuple[Path, int, str]:
             polished = self._polish_winner_bytes(w_img, "PNG", 90, quant, exif_bytes, use_icc, data)
             chosen = polished if len(polished) <= target_bytes or len(polished) < len(data) else data
+            chosen_strat = strat
+            # If level-9 polishing opened significant headroom, try higher color counts at level-9
+            if quant is not None and len(chosen) < int(target_bytes * 0.85):
+                upgrade_quants: List[Optional[int]] = [q for q in (None, 256, 128, 64, 32) if q is None or q > quant]
+                for up_q in upgrade_quants:
+                    if self._cancelled(is_cancelled):
+                        raise CompressionCancelled()
+                    up_data = self._encode_bytes(
+                        w_img, "PNG", 90, up_q, exif_bytes, use_icc, fast_probe=False, dither=_DITHER_NONE
+                    )
+                    if len(up_data) <= target_bytes:
+                        chosen = up_data
+                        scale_tag = strat.rsplit("_", 1)[0]
+                        chosen_strat = f"{scale_tag}_lossless" if up_q is None else f"{scale_tag}_quant{up_q}"
+                        break
             p, s = self._write_temp_bytes(chosen, suffix, temp_candidates)
-            return p, s, strat
+            return p, s, chosen_strat
 
         def search_png_band(
             low_scale: float,
@@ -1389,11 +1581,17 @@ class ImageCompressor:
         hard_floor = self._floor_scale(base_frame, hard_min_scale, min_dim)
 
         scales: List[float] = [1.0]
-        if phase1_floor < 0.96:
-            scales.append(round((1.0 + phase1_floor) / 2.0, 3))
-            scales.append(round(phase1_floor, 4))
-        if mode == CompressionMode.TARGET_SIZE and hard_floor < phase1_floor - 0.02:
-            scales.append(round(hard_floor, 4))
+        if mode == CompressionMode.TARGET_SIZE:
+            scales = self._build_scales(base_frame, phase1_floor, min_dim, step_size=0.14)
+            if hard_floor < phase1_floor - 0.02:
+                extra = self._build_scales(base_frame, hard_floor, min_dim, step_size=0.16)
+                for s in extra:
+                    if s < scales[-1] - 0.01:
+                        scales.append(s)
+        else:
+            if phase1_floor < 0.96:
+                scales.append(round((1.0 + phase1_floor) / 2.0, 3))
+                scales.append(round(phase1_floor, 4))
 
         color_steps: List[Optional[int]] = (
             [256, 128, 64]
@@ -1411,6 +1609,7 @@ class ImageCompressor:
         total = max(1, len(scales) * len(color_steps))
         step_idx = 0
         for scale in scales:
+            scale_hit = False
             for colors in color_steps:
                 if self._cancelled(is_cancelled):
                     raise CompressionCancelled()
@@ -1423,12 +1622,15 @@ class ImageCompressor:
                     if best_under_bytes is None or len(data) > len(best_under_bytes):
                         best_under_bytes = data
                         best_under_strategy = strat
-                    if scale >= 0.99:
-                        p, s = self._write_temp_bytes(data, suffix, temp_candidates)
-                        return p, s, strat
+                    scale_hit = True
+                    # Since color_steps is descending, the first hit at this scale is highest quality
+                    p, s = self._write_temp_bytes(data, suffix, temp_candidates)
+                    return p, s, strat
                 step_idx += 1
                 if progress_cb:
                     progress_cb(min(92, 15 + int((step_idx / float(total)) * 75)))
+            if scale_hit:
+                break
 
         chosen = best_under_bytes if best_under_bytes is not None else best_bytes
         chosen_strat = best_under_strategy if best_under_bytes is not None else best_strategy

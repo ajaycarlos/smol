@@ -105,6 +105,40 @@ class TestCLI(unittest.TestCase):
         code = execute_cli(["--target", "100KB"])
         self.assertEqual(code, 1)
 
+    def test_cli_missing_file_reports_not_found_and_applies_quality_flag(self):
+        import io
+        import sys
+        from unittest.mock import patch
+
+        old_stdout = sys.stdout
+        sys.stdout = io.StringIO()
+        try:
+            code = execute_cli(["--target", "50KB", "--json", "/tmp/definitely_missing_smol_test.jpg"])
+            captured = sys.stdout.getvalue()
+        finally:
+            sys.stdout = old_stdout
+        self.assertEqual(code, 1)
+        data = json.loads(captured)
+        self.assertEqual(data["failed"], 1)
+        self.assertIn("not found", data["results"][0]["message"].lower())
+
+        with tempfile.TemporaryDirectory() as td:
+            img_path = Path(td) / "qtest.png"
+            Image.new("RGB", (200, 200), color="blue").save(str(img_path))
+            captured_cfg = {}
+
+            def spy_init(self_p, config=None, **kwargs):
+                captured_cfg.update(config or {})
+                orig_init(self_p, config=config, **kwargs)
+
+            from smol.core.pipeline import CompressionPipeline
+            orig_init = CompressionPipeline.__init__
+            with patch.object(CompressionPipeline, "__init__", spy_init):
+                execute_cli(["--quality", "high", "--smallest", str(img_path)])
+            self.assertEqual(captured_cfg["image"]["quality_preference"], "high_readability")
+            self.assertEqual(captured_cfg["pdf"]["quality_preference"], "high_readability")
+            self.assertEqual(captured_cfg["media"]["quality_preference"], "high_readability")
+
 
 if __name__ == "__main__":
     unittest.main()

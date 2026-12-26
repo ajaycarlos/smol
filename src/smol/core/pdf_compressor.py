@@ -86,6 +86,7 @@ class PDFCompressor:
         "ultra_compact": _gs_downsample_args("/screen", 38, 38, 96, jpeg_q=22, force_dct=True),
         "micro": _gs_downsample_args("/screen", 30, 30, 72, jpeg_q=18, force_dct=True),
         "nano": _gs_downsample_args("/screen", 24, 24, 60, jpeg_q=14, force_dct=True),
+        "pico": _gs_downsample_args("/screen", 18, 18, 48, jpeg_q=10, force_dct=True),
     }
 
     _PROFILES_BY_PREF: Dict[QualityPreference, List[str]] = {
@@ -105,7 +106,7 @@ class PDFCompressor:
     _FALLBACK_PROFILES_BY_PREF: Dict[QualityPreference, List[str]] = {
         QualityPreference.HIGH_READABILITY: ["screen", "compact"],
         QualityPreference.BALANCED: ["tight", "ultra_compact"],
-        QualityPreference.MAX_COMPACT: ["micro", "nano"],
+        QualityPreference.MAX_COMPACT: ["micro", "nano", "pico"],
     }
 
     _SMALLEST_PRESETS: Dict[QualityPreference, List[str]] = {
@@ -239,6 +240,7 @@ class PDFCompressor:
                 nonlocal last_error
 
                 idx = 0
+                last_tried_preset = ""
                 while idx < len(preset_list):
                     preset_name = preset_list[idx]
                     if is_cancelled and is_cancelled():
@@ -291,16 +293,44 @@ class PDFCompressor:
 
                     if settings.mode == CompressionMode.TARGET_SIZE:
                         if cand_size <= search_ceiling:
+                            # If we jumped far below target after skipping a higher-quality preset,
+                            # probe the skipped preset once to avoid severe undershoots.
+                            if (
+                                cand_size < int(settings.target_bytes * 0.80)
+                                and idx > 0
+                                and preset_list[idx - 1] != last_tried_preset
+                            ):
+                                up_preset = preset_list[idx - 1]
+                                up_tmp = self.temp_manager.create_temp_file(suffix=".pdf")
+                                temp_candidates.append(up_tmp)
+                                try:
+                                    up_ok, _ = self._run_ghostscript(
+                                        gs_bin=gs_bin,
+                                        input_path=source_path,
+                                        output_path=up_tmp,
+                                        preset_name=up_preset,
+                                        is_cancelled=is_cancelled,
+                                    )
+                                except KeyError:
+                                    up_ok = False
+                                if up_ok and up_tmp.exists():
+                                    up_sz = up_tmp.stat().st_size
+                                    if 0 < up_sz <= settings.target_bytes and up_sz > cand_size:
+                                        best_under_temp = up_tmp
+                                        best_under_size = up_sz
+                                        best_under_preset = up_preset
+                                        return True
                             best_under_temp = temp_path
                             best_under_size = cand_size
                             best_under_preset = preset_name
                             return True
                         if cand_size <= settings.target_bytes and (
-                            best_under_size is None or cand_size < best_under_size
+                            best_under_size is None or cand_size > best_under_size
                         ):
                             best_under_temp = temp_path
                             best_under_size = cand_size
                             best_under_preset = preset_name
+                        last_tried_preset = preset_name
                         # Fast skip: if still far above target, leap over the next minor step
                         if (
                             cand_size > settings.target_bytes * 2.1

@@ -368,6 +368,111 @@ class TestExpandedFormats(unittest.TestCase):
         self.assertFalse(res_mp4.is_valid)
         self.assertFalse(is_supported_drop_path(fake_mp4))
 
+    def test_gif_docx_and_media_strict_50kb_and_100kb_ceilings(self) -> None:
+        # 1. Animated GIF strict 100 KB and 50 KB ceilings
+        gif_path = self.root / "heavy_anim.gif"
+        frames = [self._noisy_image(640, 480, seed=100 + i) for i in range(6)]
+        frames[0].save(
+            str(gif_path),
+            format="GIF",
+            save_all=True,
+            append_images=frames[1:],
+            duration=80,
+            loop=0,
+        )
+        for target in (100 * 1000, 50 * 1000):
+            res = self.pipeline.process_single(
+                CompressionJob(
+                    source_path=gif_path,
+                    target_override=DropTargetOverride(
+                        mode=CompressionMode.TARGET_SIZE,
+                        target_bytes=target,
+                        size_suffix=f"_{target // 1000}KB",
+                    ),
+                )
+            )
+            self.assertEqual(res.status, JobStatus.SUCCESS, f"GIF target={target}: {res.error_message}")
+            self.assertTrue(res.target_met)
+            self.assertLessEqual(res.output_path.stat().st_size, target)  # type: ignore[union-attr]
+
+        # 2. DOCX with non-image overhead + multiple embedded images fits under tight 50 KB ceiling
+        rng = random.Random(33)
+        img_bufs = []
+        for s in range(3):
+            im = Image.new("RGB", (600, 450))
+            draw = ImageDraw.Draw(im)
+            for _ in range(250):
+                x0, y0 = rng.randint(0, 500), rng.randint(0, 350)
+                draw.rectangle((x0, y0, x0 + 70, y0 + 70), fill=(rng.randint(0, 255), rng.randint(0, 255), rng.randint(0, 255)))
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=96)
+            img_bufs.append(buf.getvalue())
+
+        docx_path = self.root / "multi_img.docx"
+        with zipfile.ZipFile(str(docx_path), "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("word/document.xml", "<w:document><w:body>" + ("paragraph " * 400) + "</w:body></w:document>")
+            for idx, data in enumerate(img_bufs):
+                zf.writestr(f"word/media/image{idx + 1}.jpg", data)
+
+        res_docx = self.pipeline.process_single(
+            CompressionJob(
+                source_path=docx_path,
+                target_override=DropTargetOverride(
+                    mode=CompressionMode.TARGET_SIZE,
+                    target_bytes=50 * 1000,
+                    size_suffix="_50KB",
+                ),
+            )
+        )
+        self.assertEqual(res_docx.status, JobStatus.SUCCESS, res_docx.error_message)
+        self.assertTrue(res_docx.target_met)
+        self.assertLessEqual(res_docx.output_path.stat().st_size, 50 * 1000)  # type: ignore[union-attr]
+
+        # 3. Video strict 50 KB ceiling on longer clip where old bitrate floors forced ~90 KB
+        ff = resolve_ffmpeg_binary()
+        if ff is not None:
+            long_mp4 = self.root / "longer.mp4"
+            subprocess.run(
+                [
+                    str(ff),
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=duration=6:size=640x360:rate=24",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=6",
+                    "-c:v",
+                    "libx264",
+                    "-crf",
+                    "16",
+                    "-c:a",
+                    "aac",
+                    "-b:a",
+                    "160k",
+                    str(long_mp4),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            res_mp4 = self.pipeline.process_single(
+                CompressionJob(
+                    source_path=long_mp4,
+                    target_override=DropTargetOverride(
+                        mode=CompressionMode.TARGET_SIZE,
+                        target_bytes=50 * 1000,
+                        size_suffix="_50KB",
+                    ),
+                )
+            )
+            self.assertEqual(res_mp4.status, JobStatus.SUCCESS, res_mp4.error_message)
+            self.assertTrue(res_mp4.target_met)
+            self.assertLessEqual(res_mp4.output_path.stat().st_size, 50 * 1000)  # type: ignore[union-attr]
+
 
 if __name__ == "__main__":
     unittest.main()

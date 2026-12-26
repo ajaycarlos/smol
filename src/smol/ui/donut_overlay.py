@@ -64,7 +64,7 @@ from smol.config.defaults import (
     MIN_DONUT_SCALE,
 )
 from smol.core.models import CompressionMode, DropTargetOverride
-from smol.core.validators import is_supported_drop_path
+from smol.core.validators import SUPPORTED_MEDIA_EXTS, is_supported_drop_path
 from smol.utils.file_ops import format_size_suffix
 
 
@@ -1331,10 +1331,7 @@ class DonutOverlay(QWidget):
         for p in clean_paths:
             try:
                 sfx = p.suffix.lower()
-                if sfx in (
-                    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".flv",
-                    ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".flac",
-                ):
+                if sfx in SUPPORTED_MEDIA_EXTS:
                     has_media = True
                 if p.exists() and p.is_file():
                     total_sz += p.stat().st_size
@@ -2986,10 +2983,7 @@ class DonutOverlay(QWidget):
         for p in paths:
             try:
                 sfx = p.suffix.lower()
-                if sfx in (
-                    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".flv",
-                    ".mp3", ".m4a", ".ogg", ".opus", ".wav", ".flac",
-                ):
+                if sfx in SUPPORTED_MEDIA_EXTS:
                     has_media = True
                 if p.exists() and p.is_file():
                     total_sz += p.stat().st_size

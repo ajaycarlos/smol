@@ -77,6 +77,69 @@ class TestValidators(unittest.TestCase):
         self.assertFalse(res_png.is_valid)
         self.assertIn("valid png", res_png.error_message.lower())
 
+    def test_case_symlink_header_and_missing_codec_edge_cases(self) -> None:
+        from unittest.mock import patch
+        from smol.core.validators import build_file_dialog_filter, is_supported_drop_path
+
+        # Uppercase extension
+        upper_jpg = self.root / "PHOTO.JPG"
+        Image.new("RGB", (32, 32), (100, 150, 200)).save(str(upper_jpg), "JPEG")
+        res_upper = validate_input_file(upper_jpg)
+        self.assertTrue(res_upper.is_valid, res_upper.error_message)
+        self.assertEqual(res_upper.file_type, FileType.IMAGE)
+
+        # Valid symlink
+        link_ok = self.root / "link_photo.jpg"
+        link_ok.symlink_to(upper_jpg)
+        self.assertTrue(is_supported_drop_path(link_ok))
+        self.assertTrue(validate_input_file(link_ok).is_valid)
+
+        # Broken symlink
+        link_bad = self.root / "broken_link.jpg"
+        link_bad.symlink_to(self.root / "does_not_exist.jpg")
+        self.assertFalse(is_supported_drop_path(link_bad))
+        res_bad = validate_input_file(link_bad)
+        self.assertFalse(res_bad.is_valid)
+        self.assertIn("broken symbolic link", (res_bad.error_message or "").lower())
+
+        # SVG with long header comment pushing <svg past 1024 bytes
+        svg_long = self.root / "long_header.svg"
+        svg_long.write_text(
+            '<?xml version="1.0"?>\n<!-- ' + ("license text " * 120) + ' -->\n<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+            encoding="utf-8",
+        )
+        res_svg = validate_input_file(svg_long)
+        self.assertTrue(res_svg.is_valid, res_svg.error_message)
+        self.assertEqual(res_svg.file_type, FileType.DOCUMENT)
+
+        # MOV starting with moov atom instead of ftyp
+        mov_moov = self.root / "legacy.mov"
+        mov_moov.write_bytes(b"\x00\x00\x00\x20moov" + b"\x00" * 32)
+        res_mov = validate_input_file(mov_moov)
+        self.assertTrue(res_mov.is_valid, res_mov.error_message)
+        self.assertEqual(res_mov.file_type, FileType.VIDEO)
+
+        # BigTIFF header
+        big_tif = self.root / "big.tif"
+        big_tif.write_bytes(b"II+\x00" + b"\x00" * 32)
+        res_tif = validate_input_file(big_tif)
+        self.assertTrue(res_tif.is_valid, res_tif.error_message)
+        self.assertEqual(res_tif.file_type, FileType.IMAGE)
+
+        # AVIF missing codec reports unavailable instead of unsupported format
+        avif_file = self.root / "sample.avif"
+        avif_file.write_bytes(b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1")
+        with patch("smol.core.validators.is_avif_codec_available", return_value=False):
+            res_avif = validate_input_file(avif_file)
+        self.assertFalse(res_avif.is_valid)
+        self.assertIn("avif support is unavailable", (res_avif.error_message or "").lower())
+        self.assertNotIn("unsupported format", (res_avif.error_message or "").lower())
+
+        # Dialog filter stays synced with registry
+        flt = build_file_dialog_filter()
+        for ext in ("*.jpg", "*.png", "*.avif", "*.pdf", "*.docx", "*.mp4", "*.opus"):
+            self.assertIn(ext, flt)
+
 
 if __name__ == "__main__":
     unittest.main()

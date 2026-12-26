@@ -295,11 +295,15 @@ class ContainerCompressor:
                 per_image_budget_factor: float,
                 total_img_budget: Optional[int],
                 pref_override: Optional[QualityPreference] = None,
+                weights: Optional[Dict[int, int]] = None,
             ) -> Dict[int, bytes]:
                 compressed_map: Dict[int, bytes] = {}
                 if not image_indices:
                     return compressed_map
-                total_raw_imgs = sum(len(entries[i][1]) for i in image_indices)
+                if weights is not None:
+                    total_weight = sum(max(1, weights.get(i, len(entries[i][1]))) for i in image_indices)
+                else:
+                    total_weight = sum(len(entries[i][1]) for i in image_indices)
                 for step_i, idx in enumerate(image_indices):
                     if is_cancelled and is_cancelled():
                         raise InterruptedError("cancelled")
@@ -308,38 +312,47 @@ class ContainerCompressor:
                     src_tmp = self.temp_manager.create_temp_file(suffix=img_ext)
                     dst_tmp = self.temp_manager.create_temp_file(suffix=img_ext)
                     temp_candidates.extend([src_tmp, dst_tmp])
-                    src_tmp.write_bytes(raw_data)
+                    try:
+                        src_tmp.write_bytes(raw_data)
 
-                    if total_img_budget is not None and total_raw_imgs > 0:
-                        share = len(raw_data) / float(total_raw_imgs)
-                        img_target = max(4000, int(round(total_img_budget * share * per_image_budget_factor)))
-                        img_mode = CompressionMode.TARGET_SIZE
-                    else:
-                        img_target = max(4000, int(round(len(raw_data) * 0.5)))
-                        img_mode = CompressionMode.SMALLEST
+                        if total_img_budget is not None and total_weight > 0:
+                            w = max(1, weights.get(idx, len(raw_data))) if weights is not None else len(raw_data)
+                            share = w / float(total_weight)
+                            img_target = max(1000, int(round(total_img_budget * share * per_image_budget_factor)))
+                            img_mode = CompressionMode.TARGET_SIZE
+                        else:
+                            img_target = max(1000, int(round(len(raw_data) * 0.5)))
+                            img_mode = CompressionMode.SMALLEST
 
-                    img_settings = CompressionSettings(
-                        mode=img_mode,
-                        target_bytes=img_target,
-                        quality_preference=pref_override or settings.quality_preference,
-                        preserve_metadata=False,
-                    )
-                    sub_job = CompressionJob(
-                        source_path=src_tmp,
-                        output_path=dst_tmp,
-                        file_type=FileType.IMAGE,
-                        original_size=len(raw_data),
-                    )
-                    res = self.image_compressor.compress_job(sub_job, img_settings, is_cancelled=is_cancelled)
-                    if (
-                        res.output_path is not None
-                        and res.output_path.exists()
-                        and res.compressed_size > 0
-                        and res.compressed_size < len(raw_data)
-                    ):
-                        compressed_map[idx] = res.output_path.read_bytes()
-                    else:
-                        compressed_map[idx] = raw_data
+                        img_settings = CompressionSettings(
+                            mode=img_mode,
+                            target_bytes=img_target,
+                            quality_preference=pref_override or settings.quality_preference,
+                            preserve_metadata=False,
+                        )
+                        sub_job = CompressionJob(
+                            source_path=src_tmp,
+                            output_path=dst_tmp,
+                            file_type=FileType.IMAGE,
+                            original_size=len(raw_data),
+                        )
+                        res = self.image_compressor.compress_job(sub_job, img_settings, is_cancelled=is_cancelled)
+                        if (
+                            res.output_path is not None
+                            and res.output_path.exists()
+                            and res.compressed_size > 0
+                            and res.compressed_size < len(raw_data)
+                        ):
+                            compressed_map[idx] = res.output_path.read_bytes()
+                        else:
+                            compressed_map[idx] = raw_data
+                    finally:
+                        self.temp_manager.remove(src_tmp)
+                        self.temp_manager.remove(dst_tmp)
+                        if src_tmp in temp_candidates:
+                            temp_candidates.remove(src_tmp)
+                        if dst_tmp in temp_candidates:
+                            temp_candidates.remove(dst_tmp)
 
                     if progress_cb:
                         progress_cb(min(85, 15 + int(((step_i + 1) / float(len(image_indices))) * 65)))
@@ -353,26 +366,42 @@ class ContainerCompressor:
             strategy = "container_deflate_9"
 
             if settings.mode == CompressionMode.TARGET_SIZE and image_indices:
-                img_budget = max(8000, settings.target_bytes - baseline_non_img)
-                img_map = compress_embedded_images(1.0, img_budget)
-                cand = build_archive(img_map)
-                cand_sz = cand.stat().st_size
-                best_tmp, best_size = cand, cand_sz
-                strategy = "container_media_target"
-
-                # Second tighter pass if embedded images still pushed container above target
-                if cand_sz > settings.target_bytes:
-                    tighter_budget = max(4000, int(img_budget * 0.65))
-                    img_map2 = compress_embedded_images(
-                        0.85,
-                        tighter_budget,
-                        pref_override=QualityPreference.MAX_COMPACT,
-                    )
-                    cand2 = build_archive(img_map2)
-                    cand2_sz = cand2.stat().st_size
-                    if cand2_sz < best_size:
-                        best_tmp, best_size = cand2, cand2_sz
-                        strategy = "container_media_compact"
+                raw_img_budget = settings.target_bytes - baseline_non_img
+                if raw_img_budget <= 0:
+                    # Even empty-image container exceeds target; pack smallest valid images for reporting
+                    img_map = compress_embedded_images(0.5, 1000, pref_override=QualityPreference.MAX_COMPACT)
+                    cand = build_archive(img_map)
+                    best_tmp, best_size = cand, cand.stat().st_size
+                    strategy = "container_media_compact"
+                else:
+                    cur_budget = raw_img_budget
+                    prev_map: Optional[Dict[int, bytes]] = None
+                    for pass_idx in range(4):
+                        pref = (
+                            settings.quality_preference
+                            if pass_idx == 0
+                            else QualityPreference.MAX_COMPACT
+                        )
+                        weights = {i: len(b) for i, b in prev_map.items()} if prev_map is not None else None
+                        factor = 1.0 if pass_idx == 0 else 0.94
+                        img_map = compress_embedded_images(factor, cur_budget, pref_override=pref, weights=weights)
+                        cand = build_archive(img_map)
+                        cand_sz = cand.stat().st_size
+                        if best_size is None or cand_sz < best_size:
+                            best_tmp, best_size = cand, cand_sz
+                            strategy = "container_media_target" if pass_idx == 0 else "container_media_compact"
+                        if cand_sz <= settings.target_bytes:
+                            break
+                        prev_map = img_map
+                        cur_img_total = sum(len(b) for b in img_map.values())
+                        overshoot = cand_sz - settings.target_bytes
+                        margin = max(256, int(settings.target_bytes * 0.02))
+                        next_budget = max(512, cur_img_total - overshoot - margin)
+                        if next_budget >= cur_budget:
+                            next_budget = max(512, int(cur_budget * 0.72))
+                        if next_budget >= cur_budget:
+                            break
+                        cur_budget = next_budget
             else:
                 img_map = compress_embedded_images(1.0, None) if image_indices else {}
                 cand = build_archive(img_map)

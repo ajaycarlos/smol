@@ -30,6 +30,7 @@ from smol.utils.file_ops import GLOBAL_TEMP_MANAGER, TempFileManager, atomic_com
 from smol.utils.formatting import format_bytes
 
 _DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+_VIDEO_RES_RE = re.compile(r"Video:.*?,\s*(\d{2,5})x(\d{2,5})")
 
 
 class MediaCompressor:
@@ -266,8 +267,13 @@ class MediaCompressor:
             v_kbps: Optional[int],
             a_kbps: int,
             max_h: Optional[int],
+            max_fps: Optional[int] = None,
         ) -> List[str]:
-            args = ["-map_metadata", "0"]
+            meta_flag = "0" if settings.preserve_metadata else "-1"
+            args = ["-map", "0:v:0"]
+            if has_audio:
+                args.extend(["-map", "0:a:0?"])
+            args.extend(["-map_metadata", meta_flag])
             vf_filters: List[str] = []
             if max_h is not None and (height is None or height > max_h):
                 vf_filters.append(f"scale=-2:'min(ih,{max_h})'")
@@ -275,17 +281,19 @@ class MediaCompressor:
                 # Ensure even dimensions for YUV420p
                 vf_filters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
             args.extend(["-vf", ",".join(vf_filters)])
+            if max_fps is not None:
+                args.extend(["-r", str(max_fps)])
 
             if is_webm:
                 args.extend(["-c:v", v_codec, "-deadline", "realtime", "-cpu-used", "4"])
                 if v_kbps is not None:
-                    args.extend(["-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.15)}k", "-bufsize", f"{v_kbps * 2}k"])
+                    args.extend(["-b:v", f"{v_kbps}k", "-maxrate", f"{int(max(v_kbps, v_kbps * 1.08))}k", "-bufsize", f"{max(16, v_kbps * 2)}k"])
                 else:
                     args.extend(["-crf", str(crf or 34), "-b:v", "0"])
             else:
                 args.extend(["-c:v", v_codec, "-preset", "veryfast", "-pix_fmt", "yuv420p"])
                 if v_kbps is not None:
-                    args.extend(["-b:v", f"{v_kbps}k", "-maxrate", f"{int(v_kbps * 1.15)}k", "-bufsize", f"{v_kbps * 2}k"])
+                    args.extend(["-b:v", f"{v_kbps}k", "-maxrate", f"{int(max(v_kbps, v_kbps * 1.08))}k", "-bufsize", f"{max(16, v_kbps * 2)}k"])
                 else:
                     args.extend(["-crf", str(crf or 28)])
                 if suffix in (".mp4", ".mov"):
@@ -293,64 +301,120 @@ class MediaCompressor:
 
             if has_audio:
                 args.extend(["-c:a", a_codec, "-b:a", f"{a_kbps}k"])
+                if a_kbps <= 32:
+                    args.extend(["-ac", "1"])
             else:
                 args.append("-an")
             return args
 
-        attempts: List[Tuple[str, List[str]]] = []
         if settings.mode == CompressionMode.TARGET_SIZE:
             dur = max(0.5, duration_sec)
-            total_kbps = max(48, int((settings.target_bytes * 8 * 0.86) / dur / 1000.0))
-            a_kbps = min(96, max(32, total_kbps // 5)) if has_audio else 0
-            v_kbps = max(40, total_kbps - a_kbps)
-            max_h = self._VIDEO_MAX_HEIGHT[settings.quality_preference]
-            attempts.append((
-                f"ffmpeg_{v_codec}_{v_kbps}k",
-                build_video_args(None, v_kbps, max(32, a_kbps), max_h),
-            ))
-            tight_v = max(28, int(v_kbps * 0.68))
-            tight_a = max(24, int(a_kbps * 0.75)) if has_audio else 0
-            tight_h = min(max_h or 480, 480)
-            attempts.append((
-                f"ffmpeg_{v_codec}_{tight_v}k_compact",
-                build_video_args(None, tight_v, max(24, tight_a), tight_h),
-            ))
-        else:
-            crf = (
-                self._VIDEO_CRF_VP9[settings.quality_preference]
-                if is_webm
-                else self._VIDEO_CRF_H264[settings.quality_preference]
-            )
-            max_h = self._VIDEO_MAX_HEIGHT[settings.quality_preference]
-            a_kbps = 80 if is_webm else 96
-            attempts.append((
-                f"ffmpeg_{v_codec}_crf{crf}",
-                build_video_args(crf, None, a_kbps, max_h),
-            ))
+            # Reserve a realistic container/header overhead (~2% or 1.5 KB min for MP4/MKV/WEBM)
+            overhead_bytes = min(int(settings.target_bytes * 0.15), max(1500, int(dur * 200)))
+            usable_bytes = max(1000, settings.target_bytes - overhead_bytes)
+            total_kbps = max(8, int((usable_bytes * 8 * 0.94) / dur / 1000.0))
+            if has_audio:
+                # Never force audio bitrate above what total budget supports
+                a_kbps = min(96, max(12, total_kbps // 5))
+                if a_kbps >= total_kbps:
+                    a_kbps = max(8, total_kbps // 3)
+                v_kbps = max(8, total_kbps - a_kbps)
+            else:
+                a_kbps = 0
+                v_kbps = max(8, total_kbps)
 
-        for idx, (strat, args) in enumerate(attempts):
-            if is_cancelled and is_cancelled():
-                return None, None, "", "Cancelled"
-            if progress_cb:
-                progress_cb(20 + int((idx / float(max(1, len(attempts)))) * 65))
+            base_max_h = self._VIDEO_MAX_HEIGHT[settings.quality_preference]
+            cur_v = v_kbps
+            cur_a = a_kbps
+            cur_h = base_max_h
+            cur_fps: Optional[int] = None
+            best_under_temp: Optional[Path] = None
+            best_under_size: Optional[int] = None
+            best_under_strat = ""
+            saw_over = False
 
-            tmp = self.temp_manager.create_temp_file(suffix=suffix)
-            temp_candidates.append(tmp)
-            ok, err = self._run_ffmpeg(ffmpeg_bin, source_path, tmp, args, is_cancelled)
-            if not ok:
-                last_err = err
-                continue
-            if not tmp.exists():
-                continue
-            sz = tmp.stat().st_size
-            if sz <= 0:
-                continue
-            if best_size is None or sz < best_size:
-                best_temp, best_size, best_strat = tmp, sz, strat
-            if settings.mode == CompressionMode.TARGET_SIZE and sz <= settings.target_bytes:
-                break
+            max_passes = 4
+            for attempt_idx in range(max_passes):
+                if is_cancelled and is_cancelled():
+                    return None, None, "", "Cancelled"
+                if progress_cb:
+                    progress_cb(20 + int((attempt_idx / float(max_passes)) * 65))
 
-        return best_temp, best_size, best_strat, last_err
+                strat = f"ffmpeg_{v_codec}_{cur_v}k" + (f"_{cur_h}p" if cur_h else "")
+                args = build_video_args(None, cur_v, cur_a, cur_h, cur_fps)
+                tmp = self.temp_manager.create_temp_file(suffix=suffix)
+                temp_candidates.append(tmp)
+                ok, err = self._run_ffmpeg(ffmpeg_bin, source_path, tmp, args, is_cancelled)
+                if not ok:
+                    last_err = err
+                    break
+                if not tmp.exists():
+                    break
+                sz = tmp.stat().st_size
+                if sz <= 0:
+                    break
+                if best_size is None or sz < best_size:
+                    best_temp, best_size, best_strat = tmp, sz, strat
+
+                if sz <= settings.target_bytes:
+                    if best_under_size is None or sz > best_under_size:
+                        best_under_temp, best_under_size, best_under_strat = tmp, sz, strat
+                    # Stop if already reasonably close under target or we already overshot
+                    if saw_over or sz >= int(settings.target_bytes * 0.80) or attempt_idx >= max_passes - 1:
+                        break
+                    # Adaptive upward step to avoid severe undershoot
+                    scale_up = min(1.8, (settings.target_bytes * 0.92) / float(max(1, sz)))
+                    next_v = max(cur_v + 4, int(cur_v * scale_up))
+                    next_a = min(128, int(cur_a * min(1.5, scale_up))) if has_audio else 0
+                    if next_v == cur_v and next_a == cur_a:
+                        break
+                    cur_v, cur_a = next_v, next_a
+                else:
+                    saw_over = True
+                    # Adaptive downward correction proportional to actual overshoot
+                    ratio = (settings.target_bytes * 0.90) / float(max(1, sz))
+                    next_v = max(6, min(int(cur_v * 0.82), int(cur_v * ratio)))
+                    if has_audio:
+                        next_a = max(8, min(cur_a, int(cur_a * min(0.85, ratio))))
+                    else:
+                        next_a = 0
+                    if attempt_idx == 0:
+                        cur_h = min(cur_h or 480, 480)
+                    elif attempt_idx == 1:
+                        cur_h = min(cur_h or 360, 360)
+                        cur_fps = 18
+                    else:
+                        cur_h = min(cur_h or 240, 240)
+                        cur_fps = 12
+                    if next_v == cur_v and next_a == cur_a and attempt_idx >= 2:
+                        break
+                    cur_v, cur_a = next_v, next_a
+
+            if best_under_temp is not None:
+                return best_under_temp, best_under_size, best_under_strat, last_err
+            return best_temp, best_size, best_strat, last_err
+
+        crf = (
+            self._VIDEO_CRF_VP9[settings.quality_preference]
+            if is_webm
+            else self._VIDEO_CRF_H264[settings.quality_preference]
+        )
+        max_h = self._VIDEO_MAX_HEIGHT[settings.quality_preference]
+        a_kbps = 80 if is_webm else 96
+        strat = f"ffmpeg_{v_codec}_crf{crf}"
+        args = build_video_args(crf, None, a_kbps, max_h)
+        if is_cancelled and is_cancelled():
+            return None, None, "", "Cancelled"
+        if progress_cb:
+            progress_cb(30)
+        tmp = self.temp_manager.create_temp_file(suffix=suffix)
+        temp_candidates.append(tmp)
+        ok, err = self._run_ffmpeg(ffmpeg_bin, source_path, tmp, args, is_cancelled)
+        if not ok:
+            return None, None, "", err
+        if tmp.exists() and tmp.stat().st_size > 0:
+            return tmp, tmp.stat().st_size, strat, None
+        return None, None, "", err
 
     def _compress_audio(
         self,
@@ -369,55 +433,88 @@ class MediaCompressor:
             ".ogg": "libvorbis",
             ".opus": "libopus",
         }
-        a_codec = codec_map.get(suffix, "libmp3lame")
+        if suffix not in codec_map:
+            return None, None, "", f"Unsupported audio format: {suffix}"
+        a_codec = codec_map[suffix]
+        meta_flag = "0" if settings.preserve_metadata else "-1"
 
         best_temp: Optional[Path] = None
         best_size: Optional[int] = None
         best_strat = ""
         last_err: Optional[str] = None
 
-        attempts: List[Tuple[str, List[str]]] = []
         if settings.mode == CompressionMode.TARGET_SIZE:
             dur = max(0.5, duration_sec)
-            kbps = max(24, min(192, int((settings.target_bytes * 8 * 0.88) / dur / 1000.0)))
-            args1 = ["-vn", "-map_metadata", "0", "-c:a", a_codec, "-b:a", f"{kbps}k"]
-            if kbps <= 48:
-                args1.extend(["-ac", "1"])
-            attempts.append((f"ffmpeg_{a_codec}_{kbps}k", args1))
+            overhead_bytes = min(int(settings.target_bytes * 0.12), 1200)
+            usable_bytes = max(800, settings.target_bytes - overhead_bytes)
+            cur_kbps = max(8, min(320, int((usable_bytes * 8 * 0.94) / dur / 1000.0)))
+            best_under_temp: Optional[Path] = None
+            best_under_size: Optional[int] = None
+            best_under_strat = ""
+            saw_over = False
+            max_passes = 4
+            for idx in range(max_passes):
+                if is_cancelled and is_cancelled():
+                    return None, None, "", "Cancelled"
+                if progress_cb:
+                    progress_cb(20 + int((idx / float(max_passes)) * 65))
+                args = ["-vn", "-map", "0:a:0", "-map_metadata", meta_flag, "-c:a", a_codec, "-b:a", f"{cur_kbps}k"]
+                if cur_kbps <= 48:
+                    args.extend(["-ac", "1"])
+                strat = f"ffmpeg_{a_codec}_{cur_kbps}k" + ("_mono" if cur_kbps <= 48 else "")
+                tmp = self.temp_manager.create_temp_file(suffix=suffix)
+                temp_candidates.append(tmp)
+                ok, err = self._run_ffmpeg(ffmpeg_bin, source_path, tmp, args, is_cancelled)
+                if not ok:
+                    last_err = err
+                    break
+                if not tmp.exists():
+                    break
+                sz = tmp.stat().st_size
+                if sz <= 0:
+                    break
+                if best_size is None or sz < best_size:
+                    best_temp, best_size, best_strat = tmp, sz, strat
 
-            tight_kbps = max(16, int(kbps * 0.72))
-            args2 = ["-vn", "-map_metadata", "0", "-c:a", a_codec, "-b:a", f"{tight_kbps}k", "-ac", "1"]
-            attempts.append((f"ffmpeg_{a_codec}_{tight_kbps}k_mono", args2))
-        else:
-            kbps = self._AUDIO_BITRATE_KBPS[settings.quality_preference]
-            if suffix == ".opus":
-                kbps = max(48, kbps - 32)
-            args = ["-vn", "-map_metadata", "0", "-c:a", a_codec, "-b:a", f"{kbps}k"]
-            attempts.append((f"ffmpeg_{a_codec}_{kbps}k", args))
+                if sz <= settings.target_bytes:
+                    if best_under_size is None or sz > best_under_size:
+                        best_under_temp, best_under_size, best_under_strat = tmp, sz, strat
+                    if saw_over or sz >= int(settings.target_bytes * 0.82) or cur_kbps >= 320 or idx >= max_passes - 1:
+                        break
+                    scale_up = min(1.8, (settings.target_bytes * 0.94) / float(max(1, sz)))
+                    next_kbps = min(320, max(cur_kbps + 4, int(cur_kbps * scale_up)))
+                    if next_kbps == cur_kbps:
+                        break
+                    cur_kbps = next_kbps
+                else:
+                    saw_over = True
+                    ratio = (settings.target_bytes * 0.90) / float(max(1, sz))
+                    next_kbps = max(8, min(int(cur_kbps * 0.82), int(cur_kbps * ratio)))
+                    if next_kbps == cur_kbps:
+                        break
+                    cur_kbps = next_kbps
 
-        for idx, (strat, args) in enumerate(attempts):
-            if is_cancelled and is_cancelled():
-                return None, None, "", "Cancelled"
-            if progress_cb:
-                progress_cb(20 + int((idx / float(max(1, len(attempts)))) * 65))
+            if best_under_temp is not None:
+                return best_under_temp, best_under_size, best_under_strat, last_err
+            return best_temp, best_size, best_strat, last_err
 
-            tmp = self.temp_manager.create_temp_file(suffix=suffix)
-            temp_candidates.append(tmp)
-            ok, err = self._run_ffmpeg(ffmpeg_bin, source_path, tmp, args, is_cancelled)
-            if not ok:
-                last_err = err
-                continue
-            if not tmp.exists():
-                continue
-            sz = tmp.stat().st_size
-            if sz <= 0:
-                continue
-            if best_size is None or sz < best_size:
-                best_temp, best_size, best_strat = tmp, sz, strat
-            if settings.mode == CompressionMode.TARGET_SIZE and sz <= settings.target_bytes:
-                break
-
-        return best_temp, best_size, best_strat, last_err
+        kbps = self._AUDIO_BITRATE_KBPS[settings.quality_preference]
+        if suffix == ".opus":
+            kbps = max(48, kbps - 32)
+        args = ["-vn", "-map", "0:a:0", "-map_metadata", meta_flag, "-c:a", a_codec, "-b:a", f"{kbps}k"]
+        strat = f"ffmpeg_{a_codec}_{kbps}k"
+        if is_cancelled and is_cancelled():
+            return None, None, "", "Cancelled"
+        if progress_cb:
+            progress_cb(30)
+        tmp = self.temp_manager.create_temp_file(suffix=suffix)
+        temp_candidates.append(tmp)
+        ok, err = self._run_ffmpeg(ffmpeg_bin, source_path, tmp, args, is_cancelled)
+        if not ok:
+            return None, None, "", err
+        if tmp.exists() and tmp.stat().st_size > 0:
+            return tmp, tmp.stat().st_size, strat, None
+        return None, None, "", err
 
     @staticmethod
     def _probe_media(
@@ -477,7 +574,9 @@ class MediaCompressor:
             if m:
                 dur = float(m.group(1)) * 3600.0 + float(m.group(2)) * 60.0 + float(m.group(3))
             has_audio = "Audio:" in txt
-            return max(0.5, dur), has_audio, None
+            hm = _VIDEO_RES_RE.search(txt)
+            parsed_h = int(hm.group(2)) if hm else None
+            return max(0.5, dur), has_audio, parsed_h
         except Exception:
             return 5.0, True, None
 

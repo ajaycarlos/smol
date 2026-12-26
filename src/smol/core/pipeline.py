@@ -21,13 +21,14 @@ from smol.core.models import (
     CompressionSettings,
     FileType,
     JobStatus,
+    QualityPreference,
 )
 from smol.core.pdf_compressor import PDFCompressor
 from smol.core.validators import validate_input_file
 from smol.utils.file_ops import (
     GLOBAL_TEMP_MANAGER,
     TempFileManager,
-    format_actual_size_suffix,
+    atomic_commit_file,
     format_size_suffix,
     generate_output_path,
 )
@@ -86,6 +87,7 @@ class CompressionPipeline:
                 job.summary_message = "Compression cancelled."
                 return job
 
+            job.source_path = Path(job.source_path).expanduser()
             validation = validate_input_file(job.source_path)
             if not validation.is_valid:
                 job.file_type = validation.file_type
@@ -148,6 +150,8 @@ class CompressionPipeline:
                 job.summary_message = job.error_message
                 return job
 
+            intended_output_path = job.output_path
+
             if validation.file_type == FileType.IMAGE:
                 result = self.image_compressor.compress_job(
                     job=job,
@@ -155,7 +159,9 @@ class CompressionPipeline:
                     progress_cb=progress_cb,
                     is_cancelled=is_cancelled,
                 )
-                return self._enforce_post_conditions(result, settings)
+                return self._enforce_post_conditions(
+                    result, settings, intended_output_path, is_cancelled=is_cancelled
+                )
 
             if validation.file_type == FileType.PDF:
                 result = self.pdf_compressor.compress_job(
@@ -164,7 +170,9 @@ class CompressionPipeline:
                     progress_cb=progress_cb,
                     is_cancelled=is_cancelled,
                 )
-                return self._enforce_post_conditions(result, settings)
+                return self._enforce_post_conditions(
+                    result, settings, intended_output_path, is_cancelled=is_cancelled
+                )
 
             if validation.file_type in (FileType.DOCUMENT, FileType.ARCHIVE):
                 result = self.container_compressor.compress_job(
@@ -173,7 +181,9 @@ class CompressionPipeline:
                     progress_cb=progress_cb,
                     is_cancelled=is_cancelled,
                 )
-                return self._enforce_post_conditions(result, settings)
+                return self._enforce_post_conditions(
+                    result, settings, intended_output_path, is_cancelled=is_cancelled
+                )
 
             if validation.file_type in (FileType.AUDIO, FileType.VIDEO):
                 result = self.media_compressor.compress_job(
@@ -182,7 +192,9 @@ class CompressionPipeline:
                     progress_cb=progress_cb,
                     is_cancelled=is_cancelled,
                 )
-                return self._enforce_post_conditions(result, settings)
+                return self._enforce_post_conditions(
+                    result, settings, intended_output_path, is_cancelled=is_cancelled
+                )
 
             job.status = JobStatus.ERROR
             job.error_message = f"Unsupported file type for '{job.source_path.name}'."
@@ -201,61 +213,100 @@ class CompressionPipeline:
                     self._reserved_output_paths.discard(reserved_key)
             job.elapsed_ms = int((time.monotonic() - started) * 1000)
 
-    def _retarget_oversized_output_path(
+    def _run_strict_fallback_pass(
         self,
         job: CompressionJob,
-        actual_size: int,
+        settings: CompressionSettings,
+        intended_output_path: Optional[Path],
+        is_cancelled: Optional[Callable[[], bool]] = None,
     ) -> Optional[Path]:
-        """Rename an auto-named output so it never keeps a misleading target suffix (e.g. _50KB)."""
-        if job.output_path is None or not job.output_path.exists():
-            return job.output_path
-        if not job.metadata.get("auto_output_path"):
-            return job.output_path
+        """Run one bounded MAX_COMPACT fallback re-encode into a temp file without metadata."""
+        if intended_output_path is None:
+            return None
+        if settings.quality_preference == QualityPreference.MAX_COMPACT and not settings.preserve_metadata:
+            return None
+        if job.file_type == FileType.ARCHIVE:
+            return None
+        suffix = job.source_path.suffix.lower()
+        if job.file_type == FileType.DOCUMENT and suffix == ".svg":
+            return None
 
-        requested_suffix = str(job.metadata.get("requested_size_suffix") or "")
-        actual_suffix = format_actual_size_suffix(actual_size)
-        prefix = str(job.metadata.get("output_suffix_prefix") or "_smol")
-        if prefix and prefix != "_smol":
-            actual_suffix = f"{prefix}{actual_suffix}"
-        if actual_suffix == requested_suffix:
-            actual_suffix = f"{actual_suffix}_min"
+        fallback_settings = CompressionSettings(
+            mode=CompressionMode.TARGET_SIZE,
+            target_bytes=settings.target_bytes,
+            quality_preference=QualityPreference.MAX_COMPACT,
+            preserve_metadata=False,
+            output_suffix=settings.output_suffix,
+            output_directory=settings.output_directory,
+        )
+        fb_tmp = self.temp_manager.create_temp_file(suffix=suffix)
+        fb_job = CompressionJob(
+            source_path=job.source_path,
+            output_path=fb_tmp,
+            file_type=job.file_type,
+            original_size=job.original_size,
+            target_bytes=settings.target_bytes,
+        )
+        try:
+            if job.file_type == FileType.IMAGE:
+                res = self.image_compressor.compress_job(fb_job, fallback_settings, is_cancelled=is_cancelled)
+            elif job.file_type == FileType.PDF:
+                res = self.pdf_compressor.compress_job(fb_job, fallback_settings, is_cancelled=is_cancelled)
+            elif job.file_type == FileType.DOCUMENT:
+                res = self.container_compressor.compress_job(fb_job, fallback_settings, is_cancelled=is_cancelled)
+            elif job.file_type in (FileType.AUDIO, FileType.VIDEO):
+                res = self.media_compressor.compress_job(fb_job, fallback_settings, is_cancelled=is_cancelled)
+            else:
+                self.temp_manager.remove(fb_tmp)
+                return None
 
-        old_path = job.output_path
-        source_resolved = job.source_path.resolve()
-        with self._path_lock:
-            candidate = generate_output_path(
-                job.source_path,
-                suffix=prefix,
-                target_dir=old_path.parent,
-                extension=old_path.suffix,
-                size_suffix=actual_suffix,
-            )
-            cand_key = str(candidate.resolve())
-            counter = 1
-            while (
-                cand_key in self._reserved_output_paths
-                or candidate.exists()
-                or candidate.resolve() == source_resolved
-            ):
-                candidate = old_path.parent / f"{job.source_path.stem}{actual_suffix}_{counter}{old_path.suffix}"
-                cand_key = str(candidate.resolve())
-                counter += 1
-            self._reserved_output_paths.add(cand_key)
+            if res.status == JobStatus.CANCELLED:
+                self.temp_manager.remove(fb_tmp)
+                return None
+            if res.output_path is not None and res.output_path.exists() and res.output_path.stat().st_size > 0:
+                return res.output_path
+            self.temp_manager.remove(fb_tmp)
+            return None
+        except Exception:
+            self.temp_manager.remove(fb_tmp)
+            return None
+
+    def _fail_oversized_target(
+        self,
+        job: CompressionJob,
+        target_bytes: int,
+        actual_size: int,
+        output_to_remove: Optional[Path] = None,
+    ) -> CompressionJob:
+        """Delete any oversized output file and fail explicitly with actual vs. target bytes."""
+        if output_to_remove is not None:
             try:
-                os.replace(str(old_path), str(candidate))
-                self._reserved_output_paths.discard(str(old_path.resolve()))
-                return candidate
+                if output_to_remove.exists():
+                    output_to_remove.unlink()
             except OSError:
-                return old_path
-            finally:
-                self._reserved_output_paths.discard(cand_key)
+                pass
+        job.output_path = None
+        job.compressed_size = 0
+        job.target_met = False
+        job.status = JobStatus.ERROR
+        job.metadata["attempted_size"] = actual_size
+        msg = (
+            f"Target size exceeded: could not compress '{job.source_path.name}' within "
+            f"{format_bytes(target_bytes)} ({target_bytes:,} B); smallest achievable output was "
+            f"{format_bytes(actual_size)} ({actual_size:,} B). No oversized file was written."
+        )
+        job.error_message = msg
+        job.summary_message = msg
+        return job
 
     def _enforce_post_conditions(
         self,
         job: CompressionJob,
         settings: CompressionSettings,
+        intended_output_path: Optional[Path] = None,
+        is_cancelled: Optional[Callable[[], bool]] = None,
     ) -> CompressionJob:
-        """Verify universal disk-size, non-regression, and target ceiling invariants."""
+        """Enforce disk-size, non-regression, and strict post-encode target ceiling gate."""
         if job.status in (JobStatus.CANCELLED, JobStatus.ERROR):
             return job
 
@@ -278,57 +329,109 @@ class CompressionPipeline:
                 except OSError:
                     pass
                 job.output_path = None
-                job.compressed_size = job.original_size
                 job.kept_smaller_original = True
                 if has_target and target_bytes is not None:
-                    job.target_met = job.original_size <= target_bytes
-                    job.status = JobStatus.SKIPPED if job.target_met else JobStatus.WARNING
-                    if not job.target_met:
-                        job.summary_message = (
-                            f"Strict target of {format_bytes(target_bytes)} was not reached: "
-                            f"kept original ({format_bytes(job.original_size)}) because output could not "
-                            "be reduced further without hurting readability."
-                        )
-                else:
-                    job.target_met = True
-                    job.status = JobStatus.SKIPPED
+                    if job.original_size <= target_bytes:
+                        job.compressed_size = job.original_size
+                        job.target_met = True
+                        job.status = JobStatus.SKIPPED
+                        return job
+                    return self._fail_oversized_target(job, target_bytes, job.original_size)
+                job.compressed_size = job.original_size
+                job.target_met = True
+                job.status = JobStatus.SKIPPED
                 return job
 
-            job.compressed_size = disk_size
             if has_target and target_bytes is not None:
-                job.target_met = disk_size <= target_bytes
-                if job.target_met:
+                if disk_size <= target_bytes:
+                    job.compressed_size = disk_size
+                    job.target_met = True
                     if job.status == JobStatus.WARNING:
                         job.status = JobStatus.SUCCESS
-                else:
-                    job.status = JobStatus.WARNING
-                    renamed = self._retarget_oversized_output_path(job, disk_size)
-                    if renamed is not None and renamed != job.output_path:
-                        job.output_path = renamed
-                        job.summary_message = (
-                            f"Strict target of {format_bytes(target_bytes)} was not reached: "
-                            f"reduced {format_bytes(job.original_size)} → {format_bytes(disk_size)} "
-                            f"(saved as '{renamed.name}' instead of misleading target suffix)."
-                        )
-                    elif "was not reached" not in (job.summary_message or "").lower():
-                        job.summary_message = (
-                            f"Strict target of {format_bytes(target_bytes)} was not reached: "
-                            f"reduced {format_bytes(job.original_size)} → {format_bytes(disk_size)}, "
-                            "the smallest achievable without hurting readability."
-                        )
-            else:
-                job.target_met = True
-        elif has_target and target_bytes is not None:
+                    return job
+
+                # Post-encode size gate: run one bounded MAX_COMPACT fallback pass before rejecting
+                best_size = disk_size
+                fb_path = self._run_strict_fallback_pass(
+                    job, settings, intended_output_path or job.output_path, is_cancelled=is_cancelled
+                )
+                if fb_path is not None and fb_path.exists():
+                    try:
+                        fb_size = fb_path.stat().st_size
+                        if fb_size < best_size:
+                            best_size = fb_size
+                        if (
+                            0 < fb_size <= target_bytes
+                            and (job.original_size <= 0 or fb_size < job.original_size)
+                        ):
+                            dest = intended_output_path or job.output_path
+                            atomic_commit_file(fb_path, dest)
+                            self.temp_manager.remove(fb_path)
+                            final_size = dest.stat().st_size
+                            if final_size <= target_bytes:
+                                job.output_path = dest
+                                job.compressed_size = final_size
+                                job.target_met = True
+                                job.status = JobStatus.SUCCESS
+                                job.strategy_used = f"{job.strategy_used}+strict_fallback"
+                                job.summary_message = (
+                                    f"Compressed {format_bytes(job.original_size)} → {format_bytes(final_size)} "
+                                    f"(within {format_bytes(target_bytes)} target via fallback pass)."
+                                )
+                                return job
+                            best_size = min(best_size, final_size)
+                    finally:
+                        self.temp_manager.remove(fb_path)
+
+                return self._fail_oversized_target(
+                    job, target_bytes, best_size, output_to_remove=job.output_path
+                )
+
+            job.compressed_size = disk_size
+            job.target_met = True
+            return job
+
+        if has_target and target_bytes is not None:
             effective_size = job.compressed_size or job.original_size
-            job.target_met = effective_size <= target_bytes
-            if not job.target_met:
-                if job.status in (JobStatus.SUCCESS, JobStatus.SKIPPED):
-                    job.status = JobStatus.WARNING
-                if "was not reached" not in (job.summary_message or "").lower():
-                    job.summary_message = (
-                        f"Strict target of {format_bytes(target_bytes)} was not reached: "
-                        f"output ({format_bytes(effective_size)}) remains above target."
-                    )
+            if effective_size <= target_bytes:
+                job.target_met = True
+                return job
+
+            # Original was kept or engine declined output; attempt one bounded MAX_COMPACT fallback
+            best_size = effective_size
+            if intended_output_path is not None:
+                fb_path = self._run_strict_fallback_pass(
+                    job, settings, intended_output_path, is_cancelled=is_cancelled
+                )
+                if fb_path is not None and fb_path.exists():
+                    try:
+                        fb_size = fb_path.stat().st_size
+                        if fb_size < best_size:
+                            best_size = fb_size
+                        if (
+                            0 < fb_size <= target_bytes
+                            and (job.original_size <= 0 or fb_size < job.original_size)
+                        ):
+                            atomic_commit_file(fb_path, intended_output_path)
+                            self.temp_manager.remove(fb_path)
+                            final_size = intended_output_path.stat().st_size
+                            if final_size <= target_bytes:
+                                job.output_path = intended_output_path
+                                job.compressed_size = final_size
+                                job.kept_smaller_original = False
+                                job.target_met = True
+                                job.status = JobStatus.SUCCESS
+                                job.strategy_used = f"{job.strategy_used}+strict_fallback"
+                                job.summary_message = (
+                                    f"Compressed {format_bytes(job.original_size)} → {format_bytes(final_size)} "
+                                    f"(within {format_bytes(target_bytes)} target via fallback pass)."
+                                )
+                                return job
+                            best_size = min(best_size, final_size)
+                    finally:
+                        self.temp_manager.remove(fb_path)
+
+            return self._fail_oversized_target(job, target_bytes, best_size)
 
         return job
 
