@@ -1,7 +1,7 @@
 # Owner: ajaycarlos <https://buymeacoffee.com/ajaycarlos>
 # Maintainer: ajaycarlos <https://buymeacoffee.com/ajaycarlos>
 pkgname=smol
-pkgver=6.0.0
+pkgver=6.1.0
 pkgrel=1
 pkgdesc="Hold. Drag. Drop. Smol."
 arch=('any')

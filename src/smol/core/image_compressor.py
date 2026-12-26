@@ -1333,7 +1333,8 @@ class ImageCompressor:
                 )
                 record(deep_data, deep_strat, w_img, deep_q, use_icc)
                 if len(deep_data) > target_bytes:
-                    if len(deep_data) <= int(target_bytes * 1.45):
+                    confirm_mult = 2.0 if scale >= 0.99 else 1.45
+                    if len(deep_data) <= int(target_bytes * confirm_mult):
                         deep_data_l9 = self._encode_bytes(
                             w_img, "PNG", 90, deep_q, exif_bytes, use_icc, fast_probe=False, dither=_DITHER_NONE
                         )

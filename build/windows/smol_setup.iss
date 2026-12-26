@@ -5,7 +5,7 @@
 
 #define MyAppName "SMOL"
 #ifndef MyAppVersion
-#define MyAppVersion "6.0.0"
+#define MyAppVersion "6.1.0"
 #endif
 #ifndef MyAppArch
   #define MyAppArch "x64"
