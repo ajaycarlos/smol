@@ -109,12 +109,13 @@ jobs:
           $Manifest = $Manifest.Replace("{{PACKAGE_IDENTITY_NAME}}", [System.Security.SecurityElement]::Escape($IdentityName))
           $Manifest = $Manifest.Replace("{{PACKAGE_PUBLISHER}}", [System.Security.SecurityElement]::Escape($Publisher))
           $Manifest = $Manifest.Replace("{{PUBLISHER_DISPLAY_NAME}}", [System.Security.SecurityElement]::Escape($PublisherDisplay))
-          $Manifest = $Manifest -replace 'Version="6\.0\.0\.0"', "Version=`"$MsixVersion`""
+          $Manifest = $Manifest.Replace("{{PACKAGE_VERSION}}", [System.Security.SecurityElement]::Escape($MsixVersion))
+          $Manifest = $Manifest -replace '(<Identity\b[^>]*?\bVersion=")[^"]+(")', ('${1}' + $MsixVersion + '${2}')
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $StageDir) "AppxManifest.xml"), $Manifest, [System.Text.UTF8Encoding]::new($false))
 
           Write-Host "Staged MSIX package for $IdentityName v$MsixVersion"
 
-      - name: Pack MSIX with makeappx.exe
+      - name: Pack MSIX, bundle, and create Store .msixupload
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -130,14 +131,35 @@ jobs:
           $OutMsix = "dist\SMOL-$env:APP_VERSION-x64.msix"
           & $MakeAppx pack /d "build\msix_stage" /p $OutMsix /o
           if ($LASTEXITCODE -ne 0) {
-            throw "makeappx.exe failed with exit code $LASTEXITCODE"
+            throw "makeappx.exe pack failed with exit code $LASTEXITCODE"
           }
 
-          Get-Item $OutMsix | Format-List Name, Length, FullName
+          $BundleStage = "build\msix_bundle"
+          if (Test-Path $BundleStage) {
+            Remove-Item $BundleStage -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $BundleStage | Out-Null
+          Copy-Item -Path $OutMsix -Destination $BundleStage -Force
 
-      - name: Upload MSIX artifact
+          $OutBundle = "dist\SMOL-$env:APP_VERSION.msixbundle"
+          & $MakeAppx bundle /d $BundleStage /p $OutBundle /bv $env:MSIX_VERSION /o
+          if ($LASTEXITCODE -ne 0) {
+            throw "makeappx.exe bundle failed with exit code $LASTEXITCODE"
+          }
+
+          $TempZip = "dist\SMOL-$env:APP_VERSION.msixupload.zip"
+          $OutUpload = "dist\SMOL-$env:APP_VERSION.msixupload"
+          Compress-Archive -Path $OutBundle -DestinationPath $TempZip -CompressionLevel NoCompression -Force
+          Move-Item -Path $TempZip -Destination $OutUpload -Force
+
+          Get-Item $OutMsix, $OutBundle, $OutUpload | Format-List Name, Length, FullName
+
+      - name: Upload MSIX Store artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: smol-msix-x64
-          path: dist/SMOL-*-x64.msix
+          name: smol-msix-store
+          path: |
+            dist/SMOL-*.msixupload
+            dist/SMOL-*.msixbundle
+            dist/SMOL-*-x64.msix
           retention-days: 30

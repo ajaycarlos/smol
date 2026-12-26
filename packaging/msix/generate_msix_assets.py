@@ -38,6 +38,7 @@ SCALE_FACTORS = (
 )
 
 TARGET_SIZES = (16, 24, 32, 48, 256)
+STORE_DISPLAY_SIZES = (300, 150, 71)
 
 
 def _scaled_dim(base_w: int, base_h: int, factor: float) -> Tuple[int, int]:
@@ -48,6 +49,21 @@ def _save_resized(src: Image.Image, size: Tuple[int, int], dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     resized = src.resize(size, RESAMPLE_LANCZOS)
     resized.save(dest, format="PNG")
+
+
+def _build_full_bleed_square(app_icon: Image.Image) -> Image.Image:
+    """Extract a borderless, full-bleed square master from ``smol_app_icon.png``.
+
+    Crops cleanly inside the rounded-squircle stroke and transparent corner
+    padding (58..454 on a 512px canvas) so Store tiles and display images have
+    edge-to-edge dark gradient coverage with identical centered donut geometry.
+    """
+    if app_icon.width != app_icon.height:
+        raise ValueError(f"Expected square app icon, got {app_icon.size}")
+    inset = max(0, int(round(app_icon.width * (58.0 / 512.0))))
+    if inset * 2 >= app_icon.width:
+        raise ValueError(f"Invalid crop inset {inset} for icon width {app_icon.width}")
+    return app_icon.crop((inset, inset, app_icon.width - inset, app_icon.height - inset))
 
 
 def _build_wide_master(wordmark: Image.Image, width: int = 1240, height: int = 600) -> Image.Image:
@@ -76,21 +92,22 @@ def generate_msix_assets(out_dir: Path = OUT_DIR) -> int:
 
     with Image.open(APP_ICON_PATH) as raw_icon, Image.open(WORDMARK_DARK_PATH) as raw_wordmark:
         app_icon = raw_icon.convert("RGBA")
+        full_bleed_square = _build_full_bleed_square(app_icon)
         wordmark = raw_wordmark.convert("RGBA")
         wide_master = _build_wide_master(wordmark)
 
         square_specs = (
-            ("Square44x44Logo", 44, 44),
-            ("Square150x150Logo", 150, 150),
-            ("StoreLogo", 50, 50),
+            ("Square44x44Logo", 44, 44, app_icon),
+            ("Square150x150Logo", 150, 150, full_bleed_square),
+            ("StoreLogo", 50, 50, full_bleed_square),
         )
 
-        for stem, base_w, base_h in square_specs:
-            _save_resized(app_icon, (base_w, base_h), out_dir / f"{stem}.png")
+        for stem, base_w, base_h, square_src in square_specs:
+            _save_resized(square_src, (base_w, base_h), out_dir / f"{stem}.png")
             written += 1
             for suffix, factor in SCALE_FACTORS:
                 dim = _scaled_dim(base_w, base_h, factor)
-                _save_resized(app_icon, dim, out_dir / f"{stem}.{suffix}.png")
+                _save_resized(square_src, dim, out_dir / f"{stem}.{suffix}.png")
                 written += 1
 
         # Taskbar / Explorer targetsize & unplated variants for Square44x44Logo
@@ -118,9 +135,28 @@ def generate_msix_assets(out_dir: Path = OUT_DIR) -> int:
     return written
 
 
+def generate_store_display_images(
+    out_dir: Path = REPO_ROOT / "store-assets",
+) -> int:
+    """Generate Microsoft Partner Center 1:1 Store display images (300, 150, 71)."""
+    if not APP_ICON_PATH.exists():
+        raise FileNotFoundError(f"Missing source app icon: {APP_ICON_PATH}")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written = 0
+    with Image.open(APP_ICON_PATH) as raw_icon:
+        full_bleed = _build_full_bleed_square(raw_icon.convert("RGBA"))
+        for sz in STORE_DISPLAY_SIZES:
+            _save_resized(full_bleed, (sz, sz), out_dir / f"store-display-{sz}x{sz}.png")
+            written += 1
+    return written
+
+
 def main() -> None:
     count = generate_msix_assets()
     print(f"Generated {count} MSIX visual assets in {OUT_DIR}")
+    store_count = generate_store_display_images()
+    print(f"Generated {store_count} Store display images in {REPO_ROOT / 'store-assets'}")
 
 
 if __name__ == "__main__":
